@@ -59,7 +59,6 @@ from unibot.exams import exam_action_cache, send_exam_registration_menu
 from unibot.study_plan import (
     _render_enrolled_courses_for_semester,
     _render_open_courses_for_semester,
-    search_course_material,
 )
 from unibot.tasks import extract_exam_reminder_task
 from unibot.enrollment import send_fastenroll_list
@@ -256,7 +255,7 @@ async def build_qa_context(user_id=None) -> str:
     return "\n\n".join(parts) if parts else "No data could be loaded right now."
 
 
-QA_SYSTEM_PROMPT = """You are a helpful university assistant answering a spoken question from a student, using ONLY the data provided below the question: never invent facts that aren't in it. Answer conversationally and concisely (2-4 sentences), in plain spoken sentences suitable both for reading as a text message and for being read aloud as a voice message: no markdown, no bullet points, no emojis, no headers. If the data doesn't contain enough to answer, say so honestly rather than guessing. If weather data is given and the question is about the weather or what to wear/bring, answer using the condition (dry/rainy/etc, that matters more than the exact temperature) with a practical suggestion. Course material excerpts, when given, are passages from the student's own course files picked by similarity to the question: use them for questions about lecture content, assignments or course organisation, mention which course or file the answer comes from, and ignore excerpts that don't actually answer the question."""
+QA_SYSTEM_PROMPT = """You are a helpful university assistant answering a spoken question from a student, using ONLY the data provided below the question: never invent facts that aren't in it. Answer conversationally and concisely (2-4 sentences), in plain spoken sentences suitable both for reading as a text message and for being read aloud as a voice message: no markdown, no bullet points, no emojis, no headers. If the data doesn't contain enough to answer, say so honestly rather than guessing. If weather data is given and the question is about the weather or what to wear/bring, answer using the condition (dry/rainy/etc, that matters more than the exact temperature) with a practical suggestion. The data holds no lecture content: for a question about what a lecture or course file says, say that you can't read the course material and suggest opening the file."""
 
 
 async def answer_question_with_context(question: str, context_data: str, name: Optional[str] = None,
@@ -1108,16 +1107,6 @@ async def _voice_intent_ask_question(update, context, result, transcript, intent
         context_data = await build_qa_context(user_id=qa_user_id)
         if not request_is_current():
             return True
-        # Course files are personal academic data too; do not retrieve and
-        # forward their contents to an AI provider when personal sharing is off.
-        passages = (await search_course_material(transcript, user_id=qa_user_id)
-                    if get_ai_personal_enabled(qa_user_id) else [])
-        if not request_is_current():
-            return True
-        if passages:
-            context_data += "\n\nCourse material excerpts (from the student's Stud.IP course files, closest to the question first):\n" + "\n\n".join(
-                f"[{p['course']} | {p['file']}]\n{p['text']}" for p in passages
-            )
         name = get_user_name(qa_user_id) if get_ai_personal_enabled(qa_user_id) else None
         if not get_ai_personal_enabled(qa_user_id):
             await message.reply_text("🔒 Personal AI use was turned off. The spoken question was not sent for answering.")

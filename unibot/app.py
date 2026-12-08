@@ -176,12 +176,6 @@ from unibot.exams import (
     handle_tuition_status,
     tuition_command,
 )
-from unibot.study_plan import (
-    handle_study_progress_menu,
-    handle_study_track_menu,
-    progress_command,
-    track_courses_command,
-)
 from unibot.tasks import (
     handle_announcement_to_task,
     handle_summary_button,
@@ -237,6 +231,7 @@ from unibot.menus import (
     handle_status_buttons,
     handle_status_group,
     menu_button_handler,
+    removed_feature_notice,
     start,
 )
 from unibot.watcher import start_unified_watcher, stop_unified_watcher
@@ -327,8 +322,8 @@ def register_handlers(app) -> None:
     app.add_handler(CommandHandler("check", check_command))
     app.add_handler(CommandHandler("exams", exams_command))
     app.add_handler(CommandHandler("exam", exams_command))
-    app.add_handler(CommandHandler("progress", progress_command))
-    app.add_handler(CommandHandler("trackcourses", track_courses_command))
+    # /progress and /trackcourses were removed: tell whoever still uses them
+    app.add_handler(CommandHandler(["progress", "trackcourses"], removed_feature_notice))
     app.add_handler(CommandHandler("fastenroll", fastenroll_command))
     app.add_handler(CommandHandler("fastenroll_list", fastenroll_list_command))
     app.add_handler(CommandHandler("fastenroll_cancel", fastenroll_cancel_command))
@@ -438,8 +433,7 @@ def register_handlers(app) -> None:
     app.add_handler(CallbackQueryHandler(handle_course_alerts, pattern=r"^calert(\|.*)?$"))
     app.add_handler(CallbackQueryHandler(handle_privacy, pattern=r"^privacy(\|.*)?$"))
     app.add_handler(CallbackQueryHandler(handle_settings, pattern=r"^settings(\|.*)?$"))
-    app.add_handler(CallbackQueryHandler(handle_study_progress_menu, pattern=r"^(sp_progress|sp_progress_refresh|sp_course\|.*|sp_unit\|.*)$"))
-    app.add_handler(CallbackQueryHandler(handle_study_track_menu, pattern=r"^(sp_track_menu|sp_track_auto|sp_track\|.*)$"))
+    app.add_handler(CallbackQueryHandler(removed_feature_notice, pattern=r"^sp_"))  # buttons in old messages
     app.add_handler(CallbackQueryHandler(handle_wardrobe_menu, pattern="^wardrobe_menu$"))
     app.add_handler(CallbackQueryHandler(handle_wardrobe_add_item, pattern="^wardrobe_add_item$"))
     app.add_handler(CallbackQueryHandler(handle_wardrobe_suggest_now, pattern="^wardrobe_suggest_now$"))
@@ -537,6 +531,13 @@ async def main():
                     logging.info("Retired the shared %s; each user signs in with their own login", legacy)
         except Exception as exc:
             logging.debug("Credentials DB bootstrap skipped: %s", exc)
+        try:
+            from unibot.storage import purge_removed_feature_data
+            purged = purge_removed_feature_data()
+            if purged:
+                logging.info("Deleted %s stored entries of removed features (course index, study progress)", purged)
+        except Exception:
+            logging.warning("Could not delete the data of removed features", exc_info=True)
 
         state.global_session = pick_watcher_session()
         watcher_uid = getattr(state.global_session, "user_id", None)

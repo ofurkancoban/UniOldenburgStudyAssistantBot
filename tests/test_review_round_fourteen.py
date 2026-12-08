@@ -40,30 +40,7 @@ from unibot import (  # noqa: E402
     system,
     voice,
     wardrobe,
-    watcher,
 )
-
-
-class ScheduledIndexingTests(unittest.TestCase):
-    def test_scheduled_course_indexing_passes_session_correctly(self):
-        recorded = []
-
-        async def once(key, period, label, start_msg, job, *args):
-            recorded.append((job, args))
-
-        now = datetime(2026, 11, 10, 12, 0, tzinfo=TZ_BERLIN)
-        fake_session = object()
-        with mock.patch.object(watcher, "_get_active_user_ids", lambda: []), \
-                mock.patch.object(watcher, "_guarded", mock.AsyncMock()), \
-                mock.patch.object(watcher, "_run_once_per_period", once), \
-                mock.patch.object(watcher, "GWDG_API_KEY", "test-key"), \
-                mock.patch.object(watcher, "COURSE_INDEX_HOUR", 4):
-            asyncio.run(watcher._run_scheduled_jobs(mock.MagicMock(), fake_session, now))
-
-        self.assertEqual(len(recorded), 1)
-        job, args = recorded[0]
-        self.assertIs(job, watcher._index_course_files_for_users)
-        self.assertEqual(args, (fake_session,))
 
 
 class LinkCachePersistenceTests(unittest.TestCase):

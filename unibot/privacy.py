@@ -169,7 +169,7 @@ def delete_confirm_view() -> tuple:
         "This removes:\n"
         "• your saved Stud.IP and StuMS login (you are signed out)\n"
         "• your stored grades, exam registration and fee data\n"
-        "• your course alert settings, study block log, deadline streak, calendar link, "
+        "• your course alert settings, deadline streak, calendar link, "
         "Study Buddy and assistant settings, name, weather place and default semester\n"
         "• your activity log and the Telegram and Stud.IP names kept with your account\n\n"
         "Your own tasks stay. To start fresh afterward, send /start and then /login. This cannot be undone."

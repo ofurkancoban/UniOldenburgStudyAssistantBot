@@ -1004,20 +1004,8 @@ async def exams_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logging.info("Ignored a failed best-effort step: %s: %s", type(ignored_error).__name__, ignored_error)
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-#  WEEKLY CONTENT-AWARE STUDY PLAN
-# ──────────────────────────────────────────────────────────────────────────────
-# Distinct from build_ai_weekly_plan_narration above (which narrates the
-# week's EXISTING schedule as a spoken briefing) - this plans NEW study
-# sessions into the free gaps, aware of what each course's lecture files
-# actually cover. Deliberately not a RAG/vector-search system: a lightweight
-# per-file topic-label cache plus the existing free-time/exam-date
-# infrastructure is enough for "what, when, how urgent" without the cost
-# or maintenance of full-text semantic search.
-
+# Course file types the catch-up buttons offer.
 STUDY_PLAN_SUPPORTED_EXTENSIONS = (".pdf", ".pptx", ".html")
-
-STUDY_PLAN_MAX_FILE_MB = 20  # whole textbooks dropped into a course folder aren't lecture material and are slow to fetch
 
 
 # Exam dates used to be read from course files (syllabus, slides) as well;

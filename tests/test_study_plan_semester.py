@@ -1,14 +1,12 @@
-"""The study plan's inputs: the current semester is the one running today
-(Stud.IP lists future terms first), held lectures are counted for the
-course each event belongs to, and cancelled classes neither count as held
-nor block study time."""
+"""The current semester is the one running today (Stud.IP lists future
+terms first)."""
 
 import asyncio
 import os
 import sys
 import tempfile
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -18,8 +16,7 @@ from tests.testenv import activate_student, use_temp_db  # noqa: E402
 use_temp_db()
 
 import fast_enroll  # noqa: E402
-from studip_utils import TZ_BERLIN  # noqa: E402
-from unibot import monitoring, state, studip_api, study_plan  # noqa: E402
+from unibot import monitoring, state, studip_api  # noqa: E402
 
 OPTIONS = [("s29", "Sommersemester 2029"), ("w28", "Wintersemester 2028/2029"),
            ("w26", "Wintersemester 2026/2027"), ("s26", "Sommersemester 2026"), ("w25", "Wintersemester 2025/2026")]
@@ -89,43 +86,6 @@ class CurrentSemesterTests(unittest.TestCase):
 def _event(start, hours, title, cid, cancelled=False):
     return {"title": title, "course_id": cid, "start_dt": start, "end_dt": start + timedelta(hours=hours),
             "date_key": start.date(), "is_cancelled": cancelled}
-
-
-class HeldLectureTests(unittest.TestCase):
-    def test_counted_by_course_and_cancelled_skipped(self):
-        past = datetime.now(TZ_BERLIN) - timedelta(days=3)
-        events = [
-            _event(past, 2, "Vorlesung: 2.01.100 Macroeconomics I", "macro1"),
-            # the title is closer to course one, but the event belongs to course two
-            _event(past - timedelta(days=7), 2, "Vorlesung: 2.01.101 Macroeconomics II", "macro2"),
-            _event(past - timedelta(days=14), 2, "Vorlesung: 2.01.100 Macroeconomics I", "macro1", cancelled=True),
-            _event(past - timedelta(days=21), 2, "Übung: 2.01.100 Macroeconomics I", "macro1"),
-        ]
-        candidates = [("Macroeconomics I", "macro1"), ("Macroeconomics II", "macro2")]
-        with mock.patch.object(study_plan, "get_calendar_events", mock.AsyncMock(return_value=events)):
-            held = asyncio.run(study_plan.count_lectures_held(None, candidates))
-        self.assertEqual(held, {"macro1": 1, "macro2": 1})
-
-    def test_unknown_course_falls_back_to_the_title(self):
-        past = datetime.now(TZ_BERLIN) - timedelta(days=3)
-        events = [_event(past, 2, "Vorlesung: 2.01.100 Statistics", None)]
-        with mock.patch.object(study_plan, "get_calendar_events", mock.AsyncMock(return_value=events)):
-            held = asyncio.run(study_plan.count_lectures_held(None, [("Statistics", "stat")]))
-        self.assertEqual(held, {"stat": 1})
-
-
-class CancelledClassWindowTests(unittest.TestCase):
-    def test_cancelled_class_is_free_time(self):
-        monday = date(2026, 11, 16)
-        start = datetime(2026, 11, 16, 12, 0, tzinfo=TZ_BERLIN)
-        busy = [_event(start, 4, "Vorlesung: Statistics", "stat")]
-        free = [_event(start, 4, "Vorlesung: Statistics", "stat", cancelled=True)]
-
-        def minutes(events):
-            return sum(w["duration_minutes"] for w in study_plan.find_free_study_windows(events, monday)
-                       if w["date_key"] == monday)
-
-        self.assertGreater(minutes(free), minutes(busy))
 
 
 if __name__ == "__main__":

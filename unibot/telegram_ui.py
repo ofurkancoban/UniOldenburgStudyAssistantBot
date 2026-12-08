@@ -419,14 +419,14 @@ async def _reply_or_edit(sender, text, reply_markup=None, parse_mode=None):
 
 MAIN_KEYBOARD_ROWS = (
     ("📁 Files", "📅 Schedule", "✅ Tasks"),
-    ("🍽️ Mensa", "📊 Progress"),
-    ("📝 Exams", "🔄 Check", "⚙️ Status"),
+    ("🍽️ Mensa", "📝 Exams"),
+    ("🔄 Check", "⚙️ Status"),
 )
 MAIN_KEYBOARD_LABELS = frozenset(label for row in MAIN_KEYBOARD_ROWS for label in row)
 
 
 def get_main_keyboard():
-    """Main persistent reply keyboard with 3 rows of 3 buttons (9 buttons)"""
+    """Main persistent reply keyboard (MAIN_KEYBOARD_ROWS)."""
     return ReplyKeyboardMarkup(
         [list(row) for row in MAIN_KEYBOARD_ROWS],
         resize_keyboard=True,

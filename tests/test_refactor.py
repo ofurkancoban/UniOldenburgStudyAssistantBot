@@ -469,7 +469,6 @@ class WatcherCycleTests(unittest.TestCase):
             "check_grade_reminders": job("grades"),
             "check_tuition_reminders": job("tuition"),
             "check_exam_date_reminders": job("exam_dates", result=True),
-            "index_course_files": job("index"),
             "run_health_checks": job("health", result={"studip": (False, "down <now>")}),
             "check_new_announcements_parallel": job("announcements"),
             "check_new_files_parallel": job("files"),
@@ -636,11 +635,6 @@ class DispatchTableTests(unittest.TestCase):
         menus = _import("menus")
         for key in menus._SELECTION_HANDLERS:
             self.assertIn("handle_selection", self.routes(f"{key}|x"), key)
-
-    def test_background_jobs_stay_single_flight(self):
-        study_plan = _import("study_plan")
-        for fn in (study_plan.index_course_files, study_plan.collect_course_topics, study_plan.collect_course_workload):
-            self.assertTrue(hasattr(fn, "__wrapped__"), fn.__name__)
 
     def test_file_scans_wait_for_the_previous_snapshot(self):
         mon = _import("monitoring")

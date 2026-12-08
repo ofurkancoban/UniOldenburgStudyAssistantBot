@@ -42,15 +42,6 @@ class SharedScanFolderTests(unittest.TestCase):
         for kind in ("StandardFolder", "MaterialFolder", "RootFolder", "CourseTopicFolder", None):
             self.assertTrue(studip_api.is_shared_folder(_folder("x", kind)), kind)
 
-    def test_the_index_and_topics_scan_leaves_restricted_folders_out(self):
-        tree = {None: [_file("root.pdf"), _folder("Slides", "StandardFolder"), _folder("Tutors only", "HiddenFolder"),
-                       _folder("Group B", "CourseGroupFolder"), _folder("Unknown", None)],
-                "https://x/Slides": [_file("week1.pdf")], "https://x/Tutors only": [_file("solutions.pdf")],
-                "https://x/Group B": [_file("groupb.pdf")], "https://x/Unknown": [_file("html-only.pdf")]}
-        with mock.patch.object(study_plan, "list_files", self._lister(tree)):
-            files = asyncio.run(study_plan._list_course_files("c1"))
-        self.assertEqual(sorted(f["name"] for _folder_name, f in files), ["html-only.pdf", "root.pdf", "week1.pdf"])
-
     def test_the_workload_scan_leaves_them_out_too(self):
         tree = {None: [_folder("20261013", "StandardFolder"), _folder("20261020", "HiddenFolder")],
                 "https://x/20261013": [_file("slides.pdf"), _folder("PS", "HomeworkFolder"), _folder("Code", "StandardFolder")],

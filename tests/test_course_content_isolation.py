@@ -11,7 +11,7 @@ from tests.testenv import use_temp_db
 use_temp_db()
 
 from unibot import auth, course_registry as registry, db, monitoring, monitoring_alerts  # noqa: E402
-from unibot import state, storage, study_plan, tasks, telegram_ui  # noqa: E402
+from unibot import state, storage, tasks, telegram_ui  # noqa: E402
 
 
 class CourseContentIsolationTests(unittest.IsolatedAsyncioTestCase):
@@ -58,10 +58,9 @@ class CourseContentIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.courses[uid].pop("private", None)
         self.rows[uid].discard("private")
 
-    async def test_polluted_study_selections_and_admin_role_do_not_grant_access(self):
-        with mock.patch.object(storage, "load_student_progress", return_value={"tracked": ["private"]}):
-            self.assertFalse(telegram_ui._takes_course(202, "private"))
-            self.assertEqual(telegram_ui.broadcast_targets("private", {101, 202}), {101, 303})
+    async def test_admin_role_does_not_grant_access(self):
+        self.assertFalse(telegram_ui._takes_course(202, "private"))
+        self.assertEqual(telegram_ui.broadcast_targets("private", {101, 202}), {101, 303})
 
     async def test_registry_membership_survives_restart_without_a_memory_map(self):
         with mock.patch.object(state, "user_courses_map", {}):
@@ -113,31 +112,6 @@ class CourseContentIsolationTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(monitoring_alerts, "read_response_limited", side_effect=read):
             self.assertFalse(await send(bot, 303))
         bot.send_document.assert_not_awaited()
-
-    async def test_forged_track_button_cannot_store_an_unowned_course(self):
-        progress = {"tracked": []}
-        query = self.query(202, "sp_track|private")
-        with auth.acting_as(202), \
-                mock.patch.object(study_plan, "is_user_allowed", return_value=True), \
-                mock.patch.object(study_plan, "_load_track_menu_progress", mock.AsyncMock(return_value=progress)), \
-                mock.patch.object(study_plan, "save_study_progress") as save:
-            await study_plan.handle_study_track_menu(
-                SimpleNamespace(callback_query=query, effective_user=query.from_user), None)
-        save.assert_not_called()
-        self.assertEqual(progress["tracked"], [])
-        query.message.reply_text.assert_awaited_once()
-
-    async def test_valid_track_button_still_works(self):
-        progress = {"tracked": []}
-        query = self.query(202, "sp_track|other")
-        with auth.acting_as(202), \
-                mock.patch.object(study_plan, "is_user_allowed", return_value=True), \
-                mock.patch.object(study_plan, "_load_track_menu_progress", mock.AsyncMock(return_value=progress)), \
-                mock.patch.object(study_plan, "save_study_progress") as save:
-            await study_plan.handle_study_track_menu(
-                SimpleNamespace(callback_query=query, effective_user=query.from_user), None)
-        save.assert_called_once()
-        self.assertEqual(progress["tracked"], ["other"])
 
     async def test_old_unauthorized_queue_items_are_dropped(self):
         self.queues[202] = [{"cid": "private", "kind": "forum", "title": "Restricted text",

@@ -140,7 +140,6 @@ class SpokenQuestionTests(unittest.TestCase):
             update = types.SimpleNamespace(effective_user=types.SimpleNamespace(id=OFF))
             message = mock.AsyncMock()
             with mock.patch.object(voice, "build_qa_context", mock.AsyncMock(return_value="data")), \
-                    mock.patch.object(voice, "search_course_material", mock.AsyncMock(return_value=[])), \
                     mock.patch.object(voice, "get_user_name", lambda u: "Ada"), \
                     mock.patch.object(voice, "get_ai_personal_enabled", lambda u, allowed=allowed: allowed), \
                     mock.patch.object(voice, "answer_question_with_context", answer), \

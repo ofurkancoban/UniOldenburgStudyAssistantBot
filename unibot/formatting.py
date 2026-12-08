@@ -383,20 +383,3 @@ def _format_relative(dt: datetime, now: datetime, show_time: bool = True) -> str
     if days == 1:
         return f"tomorrow{time_suffix}"
     return f"in {days}d{time_suffix}"
-
-
-def _progress_bar(done: int, total: int, width: int = 10) -> str:
-    if total <= 0:
-        return "░" * width
-    filled = round(width * done / total)
-    return "▓" * filled + "░" * (width - filled)
-
-
-def _hours(minutes: float) -> str:
-    return f"{minutes / 60:.1f} h"
-
-
-def _course_abbrev(name: str) -> str:
-    """"Econometrics of Policy Evaluation" -> "EPE", to keep plan lines short."""
-    words = [w for w in re.findall(r"[A-Za-zÄÖÜäöü]+", name) if w.lower() not in ("of", "and", "the", "for", "in", "und", "der", "die", "das")]
-    return "".join(w[0].upper() for w in words)[:5] or name[:5]

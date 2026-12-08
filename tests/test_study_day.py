@@ -142,18 +142,6 @@ class CampusTravelTests(unittest.TestCase):
         self.assertEqual(gap["duration_minutes"], 40)
 
 
-class StudyPlanWindowTests(unittest.TestCase):
-    def test_weekly_plan_windows_skip_lunch_and_travel(self):
-        monday = date(2026, 11, 2)
-        events = [_event("09:00", "10:00", "Statistics", "A05 1-161", day=monday),
-                  _event("15:00", "17:00", "Biology", "W14 0-001", day=monday)]
-        windows = [w for w in study_plan.find_free_study_windows(events, monday) if w["date_key"] == monday]
-        for w in windows:
-            lunch = (_at(monday, "12:00"), _at(monday, "12:45"))
-            self.assertFalse(w["start_dt"] < lunch[1] and lunch[0] < w["end_dt"], _spans([w]))
-        self.assertEqual(_spans(windows)[0][0], "10:20")  # travel to Wechloy first
-
-
 class MenuHighlightTests(unittest.TestCase):
     def test_main_dishes_and_dessert(self):
         items = [{"category": "Hauptgericht", "name": "Falafel Bowl"}, {"category": "Beilagen", "name": "Reis"},
@@ -610,7 +598,6 @@ class CompanionCourseTests(unittest.TestCase):
         self.assertEqual([e["cid"] for e in cache.values()], ["lec"])  # the download goes to the course holding the file
 
 
-
 WECHLOY_DAY_HTML = SPEISEPLAN_HTML + (
     '<div class="row splMeal"><span style="font-size:24px">Long grain rice</span>'
     '<div class="preise"><span>0,50 / 0,90 / 1,10 €</span></div></div>'
@@ -715,7 +702,6 @@ class CampusLunchPickTests(unittest.TestCase):
         items = send.await_args.args[1]
         self.assertEqual([i["name"] for i in items], ["Chili sin carne"])  # the pork dish stays hidden
         self.assertEqual(send.await_args.kwargs, {"skip_unmatched": True, "loc_id": "3"})
-
 
 
 class RestartLogTests(unittest.TestCase):

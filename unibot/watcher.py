@@ -30,17 +30,14 @@ from unibot.config import (
     ADMIN_USER_IDS,
     ALLOWED_USER_IDS,
     PRIMARY_ADMIN_ID,
-    GWDG_API_KEY,
     LOG_FILE,
 )
 from unibot.diagnostics import daily_digest, traffic_snapshot
 from unibot.storage import (
-    get_ai_personal_enabled,
     load_general_cache,
     personal_record,
     save_personal_record,
     save_general_cache,
-    student_courses,
     update_general_cache,
 )
 from unibot.telegram_ui import broadcast, markup_for
@@ -73,7 +70,6 @@ from unibot.monitoring import (
     watched_courses,
 )
 from unibot.exams import exam_action_cache
-from unibot.study_plan import index_course_files, prune_course_index
 from unibot.tasks import check_task_reminders
 from unibot.study_week import weekly_report, weekly_report_due
 from unibot.wardrobe import outfit_digest_line, send_evening_outfit_preview, send_midday_weather_alert
@@ -210,40 +206,6 @@ async def _run_scheduled_jobs(bot, session, now: datetime):
     await _guarded("University proxy", ensure_uni_proxy)
     await _guarded("Nightly canary", run_canary_if_due, now)
     await _guarded("Morning summary", run_morning_summary_schedule, bot, active_uids, now)
-
-    # Course material search index: once a day, only new/changed files.
-    if GWDG_API_KEY and now.hour >= COURSE_INDEX_HOUR:
-        await _run_once_per_period(
-            "last_course_index", now.date().isoformat(), "Course file indexing",
-            "🔎 Indexing course files for questions...", _index_course_files_for_users, session,
-        )
-
-
-async def _index_course_files_for_users(fallback_session=None) -> dict:
-    """Index enrolled course material only for active students who enabled
-    personal AI use. The indexer requires an explicit owner for that consent
-    check, so a watcher-wide call with user_id=None would silently do nothing."""
-    combined = {"indexed": 0, "chunks": 0, "removed": 0}
-    keep_course_ids: set[str] = set()
-    for uid in _get_active_user_ids():
-        if get_ai_personal_enabled(uid):
-            keep_course_ids.update(student_courses(uid))
-    for account in signed_in_accounts():
-        uid = account.user_id
-        if (not is_user_allowed(uid) or lifecycle_state(uid) != ACTIVE
-                or not get_ai_personal_enabled(uid)):
-            continue
-        if uid != getattr(account.session, "user_id", None):
-            logging.warning("Skipped course indexing for %s: session owner mismatch", uid)
-            continue
-        with acting_as(uid):
-            result = await index_course_files(
-                account.session or fallback_session, user_id=uid, prune_unenrolled=False,
-            )
-        for key in combined:
-            combined[key] += int(result.get(key, 0))
-    combined["removed"] += await prune_course_index(keep_course_ids)
-    return combined
 
 
 async def _send_calendar_reminders(bot):
@@ -963,4 +925,3 @@ async def stop_unified_watcher():
 
     state.watcher_controller_running = False
     logging.info("🛑 Unified watcher controller stopped")
-COURSE_INDEX_HOUR = 8  # daily, on the first watcher cycle from this hour on

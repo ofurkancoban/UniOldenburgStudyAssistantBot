@@ -246,9 +246,6 @@ FAL_TRYON_MODEL = os.getenv("FAL_TRYON_MODEL", "fal-ai/fashn/tryon/v1.6")
 GWDG_OUTFIT_MODEL = os.getenv("GWDG_OUTFIT_MODEL", "deepseek-v4-flash-0731")
 GWDG_VISION_MODEL = os.getenv("GWDG_VISION_MODEL", "gemma-4-31b-it")
 
-# ── study plan (course material search index) ─────────────────────────────────
-GWDG_EMBEDDING_MODEL = os.getenv("GWDG_EMBEDDING_MODEL", "e5-mistral-7b-instruct")
-
 # ── weather ───────────────────────────────────────────────────────────────────
 # University of Oldenburg's coordinates, for the daily-plan weather snapshot
 # (see get_weather_snapshot) - configurable in case the bot is ever reused

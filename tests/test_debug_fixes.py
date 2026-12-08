@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from datetime import datetime
 from unittest import mock
@@ -100,54 +99,6 @@ class FastEnrollTests(unittest.TestCase):
             asyncio.run(enrollment.restore_pending_fastenroll_jobs(app))
         self.assertEqual(spawned, ["fastenroll:702:" + "a" * 32])
         enrollment.fastenroll_tasks.pop(702, None)
-
-
-class CourseSearchTests(unittest.TestCase):
-    def setUp(self):
-        activate_student(705, {"mine": "Mine"})
-        storage.set_ai_personal_enabled(705, True)
-        self.addCleanup(storage.set_ai_personal_enabled, 705, False)
-        from unibot import study_plan
-        self.sp = study_plan
-        vec = study_plan._pack_vector([1.0, 0.0])
-        study_plan.save_course_index({"files": {
-            "mine|a.pdf": {"course": "Mine", "file": "a.pdf", "chunks": [{"text": "own", "vec": vec}]},
-            "other|b.pdf": {"course": "Other", "file": "b.pdf", "chunks": [{"text": "foreign", "vec": vec}]},
-        }})
-        self.addCleanup(study_plan.save_course_index, {"files": {}})
-
-    def _search(self, user_id, courses):
-        async def embed(texts, user_id=None):
-            return [[1.0, 0.0]]
-
-        with mock.patch.object(self.sp, "embed_texts", embed), \
-                mock.patch.object(self.sp, "student_courses", lambda uid: courses.get(uid, {})):
-            return asyncio.run(self.sp.search_course_material("q", user_id=user_id))
-
-    def test_only_the_students_own_courses_are_searched(self):
-        hits = self._search(705, {705: {"mine": "Mine"}})
-        self.assertEqual([h["text"] for h in hits], ["own"])
-
-    def test_no_student_or_no_courses_finds_nothing(self):
-        self.assertEqual(self._search(None, {}), [])
-        self.assertEqual(self._search(706, {}), [])
-
-
-class OwnSessionTests(unittest.TestCase):
-    def test_a_student_never_gets_the_watcher_session(self):
-        from unibot import study_plan
-        lapsed = mock.MagicMock()
-        lapsed.is_logged_in = mock.AsyncMock(return_value=False)
-
-        async def login(user_id=None):
-            return lapsed
-
-        with mock.patch.object(study_plan, "get_user_session", lambda uid: lapsed), \
-                mock.patch.object(study_plan, "login_studip", login), \
-                mock.patch.object(state, "global_session", "watcher"):
-            with self.assertRaises(RuntimeError):
-                asyncio.run(study_plan._own_session(707))
-            self.assertEqual(asyncio.run(study_plan._own_session(None)), "watcher")
 
 
 class PerStudentSwitchTests(unittest.TestCase):
@@ -315,12 +266,11 @@ class PersonalRecordTests(SharedCacheMixin, unittest.TestCase):
         self.assertNotIn('"bus"', raw)  # quotes never occur in the base64 ciphertext
 
     def test_new_personal_data_never_lands_in_the_shared_cache(self):
-        storage.record_study_block(726, int(time.time()), "sent", course="Secret course", minutes=30)
         storage.set_study_buddy_enabled(726, True)
         storage.save_cached_outfit_today(726, "blue shirt", None)
         storage.record_worn_items(726, ["i1"])
         dumped = json.dumps(self.cache)
-        for text in ("Secret course", "blue shirt", "726"):
+        for text in ("blue shirt", "726"):
             self.assertNotIn(text, dumped)
         self.assertTrue(storage.get_study_buddy_enabled(726))
         self.assertEqual(storage.get_recently_worn_item_ids(726), {"i1"})

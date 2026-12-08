@@ -418,37 +418,6 @@ def save_files_cache(data):
         logging.error("Failed to save file cache: %s", e)
 
 
-STUDY_PLAN_CACHE_PATH = "study_plan_cache.json"
-
-
-def load_study_plan_cache() -> dict:
-    """Per-course, per-file topic-label cache for the weekly study plan
-    feature - {cid: {filename: {"summary", "size", "modified_ts"}}}. Only
-    files that were successfully summarized ever get an entry, so a failed
-    summarization just means that file is retried cheaply next run rather
-    than cached as a placeholder (see collect_course_topics)."""
-    if db.exists(STUDY_PLAN_CACHE_PATH):
-        try:
-            value = db.load(STUDY_PLAN_CACHE_PATH)
-            if isinstance(value, dict):
-                return {
-                    cid: {key: entry for key, entry in files.items() if isinstance(entry, dict)}
-                    for cid, files in value.items()
-                    if isinstance(cid, str) and isinstance(files, dict)
-                }
-            logging.warning("Study plan cache has an invalid top-level shape; starting empty")
-        except Exception as e:
-            logging.warning("Could not load study plan cache: %s", e)
-    return {}
-
-
-def save_study_plan_cache(data: dict) -> None:
-    try:
-        db.save(STUDY_PLAN_CACHE_PATH, data)
-    except Exception as e:
-        logging.error("Failed to save study plan cache: %s", e)
-
-
 REMINDERS_RECORD = "calendar_reminders"
 
 
@@ -542,7 +511,7 @@ def single_flight(fn):
 
     These jobs read a cache file, await network work for a long time and
     write the file back. Started twice at once (the watcher cycle plus a
-    button such as "📊 Progress"), the second run would also
+    manual check), the second run would also
     redo all the downloads and its save would overwrite the first one's.
     A later call waits for the running one instead."""
     @functools.wraps(fn)
@@ -1058,16 +1027,6 @@ def set_wardrobe_feature_enabled(enabled: bool) -> None:
     save_general_cache(cache)
 
 
-def get_weekly_study_plan_enabled() -> bool:
-    return bool(load_general_cache().get("weekly_study_plan_enabled"))
-
-
-def set_weekly_study_plan_enabled(enabled: bool) -> None:
-    cache = load_general_cache()
-    cache["weekly_study_plan_enabled"] = enabled
-    save_general_cache(cache)
-
-
 # ── personal records (per student, encrypted) ──────────────────────────────────
 # These used to be sections of the shared, unencrypted general cache, keyed by
 # the student's id. Each now lives in the student's own private record; the
@@ -1128,195 +1087,6 @@ def delete_personal_record(user_id, section: str) -> None:
     if isinstance(entries, dict) and str(uid) in entries:
         entries.pop(str(uid))
         save_general_cache(cache)
-
-
-STUDY_PROGRESS_RECORD = "study_progress"
-LEGACY_SHARED_PROGRESS = "study_progress.json"  # an admin's progress, mirrored in plain text
-
-
-def _normalize_student_progress(data: Any, user_id: int) -> dict:
-    """Keep valid progress fields and repair malformed persisted sections."""
-    if not isinstance(data, dict):
-        logging.warning("Ignoring malformed study progress for user %s", user_id)
-        return {}
-
-    result = dict(data)
-    for key in ("held", "studied", "task_minutes"):
-        value = result.get(key)
-        if key in result and not isinstance(value, dict):
-            logging.warning("Resetting malformed study progress section %s for user %s", key, user_id)
-            result[key] = {}
-
-    held = result.get("held")
-    if isinstance(held, dict):
-        result["held"] = {
-            cid: count for cid, count in held.items()
-            if isinstance(cid, str) and isinstance(count, int) and not isinstance(count, bool) and count >= 0
-        }
-
-    studied = result.get("studied")
-    if isinstance(studied, dict):
-        result["studied"] = {
-            cid: [unit for unit in units if isinstance(unit, str)]
-            for cid, units in studied.items()
-            if isinstance(cid, str) and isinstance(units, list)
-        }
-
-    task_minutes = result.get("task_minutes")
-    if isinstance(task_minutes, dict):
-        clean_minutes = {}
-        for cid, values in task_minutes.items():
-            if not isinstance(cid, str) or not isinstance(values, dict):
-                continue
-            valid = {
-                key: minutes for key, minutes in values.items()
-                if isinstance(key, str) and _finite_number(minutes) and minutes >= 0
-            }
-            clean_minutes[cid] = valid
-        result["task_minutes"] = clean_minutes
-
-    tracked = result.get("tracked")
-    if tracked is not None and (not isinstance(tracked, list)
-                                or not all(isinstance(cid, str) for cid in tracked)):
-        logging.warning("Resetting malformed tracked-course selection for user %s", user_id)
-        result.pop("tracked", None)
-
-    held_date = result.get("held_date")
-    if held_date is not None:
-        try:
-            if not isinstance(held_date, str):
-                raise ValueError
-            datetime.fromisoformat(held_date)
-        except ValueError:
-            logging.warning("Dropping malformed held-date cache for user %s", user_id)
-            result.pop("held_date", None)
-
-    last_plan = result.get("last_plan")
-    plan_valid = isinstance(last_plan, list) and all(
-        isinstance(session, dict)
-        and isinstance(session.get("day"), str)
-        and isinstance(session.get("start"), str)
-        and isinstance(session.get("pieces"), list)
-        and all(
-            isinstance(piece, dict)
-            and isinstance(piece.get("cid"), str)
-            and isinstance(piece.get("task_key"), str)
-            and isinstance(piece.get("course"), str)
-            and _finite_number(piece.get("minutes"))
-            and piece["minutes"] >= 0
-            for piece in session["pieces"]
-        )
-        for session in last_plan
-    )
-    if "last_plan" in result and not plan_valid:
-        logging.warning("Dropping malformed saved study plan for user %s", user_id)
-        result["last_plan"] = []
-        result["last_plan_done"] = []
-    elif isinstance(last_plan, list):
-        done = result.get("last_plan_done", [])
-        done_indices = done if isinstance(done, list) else []
-        valid_done = {
-            index for index in done_indices
-            if isinstance(index, int) and not isinstance(index, bool)
-            and 0 <= index < len(last_plan)
-        }
-        result["last_plan_done"] = sorted(valid_done)
-    elif "last_plan_done" in result:
-        result["last_plan_done"] = []
-    return result
-
-
-def load_student_progress(user_id) -> dict:
-    """The student's /progress state from their encrypted record. The old
-    plain documents (their own, and the shared admin mirror for the primary
-    admin) move over on the first read and are deleted."""
-    uid = int(user_id)
-    data = personal_record(uid, STUDY_PROGRESS_RECORD)
-    if data is not None:
-        normalized = _normalize_student_progress(data, uid)
-        if normalized != data:
-            save_personal_record(uid, STUDY_PROGRESS_RECORD, normalized)
-        return normalized
-    own = f"study_progress_{uid}.json"
-    sources = [own] + ([LEGACY_SHARED_PROGRESS] if uid == PRIMARY_ADMIN_ID else [])
-    for key in sources:
-        try:
-            if not db.exists(key):
-                continue
-            data = db.load(key) or {}
-        except Exception as e:
-            logging.warning("Could not read old study progress: %s", e)
-            continue
-        if not isinstance(data, dict):
-            logging.warning("Leaving malformed legacy study progress %s in place", key)
-            continue
-        data = _normalize_student_progress(data, uid)
-        save_personal_record(uid, STUDY_PROGRESS_RECORD, data)
-        if not db.get_user_scope(uid).has_private(PERSONAL_RECORD_PREFIX + STUDY_PROGRESS_RECORD):
-            logging.warning("Could not migrate study progress for user %s; keeping its legacy copy", uid)
-            return {}
-        for old in sources:
-            if db.exists(old):
-                db.delete(old)
-        return data
-    return {}
-
-
-def save_student_progress(user_id, data: dict) -> None:
-    uid = int(user_id)
-    save_personal_record(uid, STUDY_PROGRESS_RECORD, _normalize_student_progress(data, uid))
-
-
-STUDY_BLOCK_LOG_DAYS = 35  # how long sent study blocks and their feedback are kept
-STUDY_BLOCK_STATUSES = ("sent", "done", "skipped")
-
-
-def record_study_block(user_id, start_ts: int, status: str, course: Optional[str] = None,
-                       minutes: Optional[int] = None) -> None:
-    """Log a study block: "sent" when its pack goes out, then "done" or
-    "skipped" from the student's answer (course and minutes are kept from "sent")."""
-    if status not in STUDY_BLOCK_STATUSES:
-        raise ValueError(status)
-    raw = personal_record(user_id, "study_blocks", {})
-    if not isinstance(raw, dict):
-        logging.warning("Resetting malformed study block history for user %s", user_id)
-        raw = {}
-    log = {key: value for key, value in raw.items() if isinstance(key, str) and isinstance(value, dict)}
-    entry = dict(log.get(str(start_ts), {}))
-    entry["status"] = status
-    if course is not None:
-        entry["course"] = course
-    if minutes is not None:
-        entry["minutes"] = int(minutes)
-    log[str(start_ts)] = entry
-    cutoff = time.time() - STUDY_BLOCK_LOG_DAYS * 86400
-    for key in list(log):
-        try:
-            expired = int(key) < cutoff
-        except (TypeError, ValueError, OverflowError):
-            expired = True
-        if expired:
-            del log[key]
-    save_personal_record(user_id, "study_blocks", log)
-
-
-def study_block_log(user_id, since_ts: float, until_ts: float) -> list[dict]:
-    """[{"ts", "status", "course"}] of the student's blocks in [since, until), oldest first."""
-    log = personal_record(user_id, "study_blocks", {}) or {}
-    if not isinstance(log, dict):
-        logging.warning("Ignoring malformed study block history for user %s", user_id)
-        return []
-    entries = []
-    for key, value in log.items():
-        if not isinstance(value, dict):
-            continue
-        try:
-            timestamp = int(key)
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if since_ts <= timestamp < until_ts:
-            entries.append({"ts": timestamp, **value})
-    return sorted(entries, key=lambda entry: entry["ts"])
 
 
 # ── task deadlines kept or missed (tasks are deleted once done) ─────────────
@@ -1628,7 +1398,7 @@ def forget_user_legacy_data(user_id: int) -> list[str]:
         for path in (
             DEFAULT_SEMESTER_CACHE_PATH,
             "weather_location.json",
-            LEGACY_SHARED_PROGRESS,
+            "study_progress.json",  # an admin's old progress, mirrored in plain text
             "exam_reminder_cache.json",
             "food_preferences.json",
         ):
@@ -1643,6 +1413,60 @@ def forget_user_legacy_data(user_id: int) -> list[str]:
                 failures.append(path)
     if failures:
         raise RuntimeError("Could not verify deletion of legacy data: " + ", ".join(dict.fromkeys(failures)))
+    return removed
+
+
+# Data of features that were removed: the course material search index, the
+# weekly study plan and /progress (topic and workload caches, each student's
+# progress and study block log). Deleted once at startup.
+REMOVED_FEATURE_DOCUMENTS = ("course_index.json", "workload_cache.json", "study_plan_cache.json", "study_progress.json")
+REMOVED_FEATURE_RECORDS = ("study_progress", "study_blocks")
+REMOVED_FEATURE_CACHE_KEYS = ("study_blocks", "weekly_study_plan_enabled", "last_course_index",
+                              "last_course_index_retry_after")
+
+
+def purge_removed_feature_data() -> int:
+    """Delete what the removed features stored; returns how many entries went."""
+    removed = 0
+    for path in REMOVED_FEATURE_DOCUMENTS:
+        try:
+            if db.exists(path) or db.has_imported_backup(path):
+                db.delete(path)
+                removed += 1
+        except Exception:
+            logging.warning("Could not delete %s of a removed feature", path, exc_info=True)
+    try:
+        cache = load_general_cache()
+        stale = [key for key in REMOVED_FEATURE_CACHE_KEYS if key in cache]
+        if stale:
+            for key in stale:
+                cache.pop(key, None)
+            save_general_cache(cache)
+            removed += len(stale)
+    except Exception:
+        logging.warning("Could not clear removed feature keys from the general cache", exc_info=True)
+    try:
+        users = db.get_all_users()
+    except Exception:
+        logging.warning("User list unavailable; removed feature records kept for now", exc_info=True)
+        return removed
+    for user in users:
+        uid = user["telegram_id"]
+        scope = db.get_user_scope(uid)
+        for section in REMOVED_FEATURE_RECORDS:
+            try:
+                if scope.has_private(PERSONAL_RECORD_PREFIX + section):
+                    scope.delete_private(PERSONAL_RECORD_PREFIX + section)
+                    removed += 1
+            except Exception:
+                logging.warning("Could not delete %s of user %s", section, uid, exc_info=True)
+        legacy = f"study_progress_{uid}.json"
+        try:
+            if db.exists(legacy):
+                db.delete(legacy)
+                removed += 1
+        except Exception:
+            logging.warning("Could not delete %s", legacy, exc_info=True)
     return removed
 
 

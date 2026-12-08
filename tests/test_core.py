@@ -559,28 +559,6 @@ class MultiUserSessionTests(unittest.TestCase):
             asyncio.run(handle_admin_callbacks(update, None))
             self.assertNotIn(6001, self.state.user_sessions)
 
-    def test_per_user_study_progress_and_tracked_isolation(self):
-        from unibot.study_plan import load_study_progress, save_study_progress
-
-        p1 = load_study_progress(user_id=7001)
-        p1["tracked"] = ["course_algo"]
-        p1["studied"] = {"course_algo": ["lecture1.pdf"]}
-        save_study_progress(p1, user_id=7001)
-
-        p2 = load_study_progress(user_id=7002)
-        p2["tracked"] = ["course_os"]
-        p2["studied"] = {"course_os": ["slide1.pdf", "slide2.pdf"]}
-        save_study_progress(p2, user_id=7002)
-
-        loaded_p1 = load_study_progress(user_id=7001)
-        loaded_p2 = load_study_progress(user_id=7002)
-
-        self.assertEqual(loaded_p1["tracked"], ["course_algo"])
-        self.assertEqual(loaded_p2["tracked"], ["course_os"])
-        self.assertEqual(loaded_p1["studied"]["course_algo"], ["lecture1.pdf"])
-        self.assertEqual(loaded_p2["studied"]["course_os"], ["slide1.pdf", "slide2.pdf"])
-        self.assertNotIn("course_os", loaded_p1["studied"])
-
     def test_broadcast_cid_filtering(self):
         from unibot.telegram_ui import broadcast
         from unibot import state

@@ -146,24 +146,6 @@ class EncryptedRecordTests(unittest.TestCase):
         self.assertNotIn("secret body", raw)
         self.assertIsNone(monitoring.stored_messages(911))  # nothing yet: the first check is a baseline
 
-    def test_study_progress_moves_into_the_encrypted_record(self):
-        from unibot import study_plan
-        db.save("study_progress_912.json", {"tracked": ["c9"]})
-        self.assertEqual(study_plan.load_study_progress(user_id=912), {"tracked": ["c9"]})
-        self.assertFalse(db.exists("study_progress_912.json"))
-        study_plan.save_study_progress({"tracked": ["c8"]}, user_id=912)
-        self.assertEqual(storage.load_student_progress(912), {"tracked": ["c8"]})
-        # quotes never occur in the base64 ciphertext, so this only fails on plain JSON
-        self.assertNotIn('"c8"', _raw_private(912, storage.PERSONAL_RECORD_PREFIX + storage.STUDY_PROGRESS_RECORD))
-
-    def test_the_shared_admin_mirror_goes_only_to_the_primary_admin(self):
-        db.save(storage.LEGACY_SHARED_PROGRESS, {"tracked": ["admin"]})
-        with mock.patch.object(storage, "PRIMARY_ADMIN_ID", 913):
-            self.assertEqual(storage.load_student_progress(914), {})
-            self.assertEqual(storage.load_student_progress(913), {"tracked": ["admin"]})
-        self.assertFalse(db.exists(storage.LEGACY_SHARED_PROGRESS))
-
-
 class DeleteMyDataTests(unittest.TestCase):
     def test_everything_personal_is_gone(self):
         import fast_enroll

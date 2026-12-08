@@ -3,7 +3,7 @@ travel time between campuses and where the lunch break goes. The bot only
 shows the free time; it never says what to study in it.
 
 Pure functions on the window dicts that schedule.find_study_windows_for_day
-and study_plan.find_free_study_windows build; no I/O here.
+builds; no I/O here.
 """
 
 from __future__ import annotations

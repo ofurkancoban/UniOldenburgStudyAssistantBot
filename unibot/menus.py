@@ -102,7 +102,6 @@ from unibot.monitoring import (
     show_last_messages,
 )
 from unibot.exams import exams_command, get_my_module_codes
-from unibot.study_plan import progress_command, track_courses_command
 from unibot.tasks import _handle_task_wizard_reply, send_tasks_menu
 from unibot.enrollment import _handle_fastenroll_wizard_reply, send_fastenroll_list
 from unibot.voice import nav_stack
@@ -401,7 +400,6 @@ async def _render_files_courses_for_semester(sender, semester_id: str):
     extra_buttons = [
         [
             InlineKeyboardButton("📆 Change Semester", callback_data="change_sem|files"),
-            InlineKeyboardButton("🎯 Track Courses", callback_data="sp_track_menu"),
         ]
     ]
     await _send_courses_menu(sender, courses, extra_buttons=extra_buttons)
@@ -1414,6 +1412,23 @@ def button_target(text: str) -> Optional[str]:
     return _BUTTON_WORDS.get(text.lower())
 
 
+# Keyboard texts of features that were removed (study progress and course
+# tracking); a phone can keep showing an old keyboard for a while.
+REMOVED_BUTTONS = frozenset({"📊 Progress", "🎯 Courses", "🎯 Track Courses", "🎯 Tracking"})
+REMOVED_FEATURE_TEXT = "📊 Study progress and course tracking were removed from the bot."
+
+
+async def removed_feature_notice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Answer /progress, /trackcourses, their old buttons and old inline
+    buttons with a short note and the current keyboard."""
+    query = update.callback_query
+    if query is not None:
+        await query.answer(REMOVED_FEATURE_TEXT, show_alert=True)
+        return
+    if update.effective_message is not None:
+        await update.effective_message.reply_text(REMOVED_FEATURE_TEXT, reply_markup=get_main_keyboard())
+
+
 async def handle_reply_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Support both keyboard and inline callback
     query = update.callback_query
@@ -1430,17 +1445,10 @@ async def handle_reply_buttons(update: Update, context: ContextTypes.DEFAULT_TYP
         sender: Any = query.message  # a CallbackQuery itself has no reply_text
     else:
         text = (message.text or "").strip()
-        # Study buttons have their own status messages, so they skip the
-        # generic loading message below. Matched exactly, before the loose
-        # keyword checks ("Study Plan" etc. must not fall through to them).
-        study_buttons = {
-            "📊 Progress": progress_command,
-            "🎯 Courses": track_courses_command,
-            "🎯 Track Courses": track_courses_command,
-            "🎯 Tracking": track_courses_command,
-        }
-        if text in study_buttons:
-            await study_buttons[text](update, context)
+        # Buttons of removed features on a keyboard a phone still shows:
+        # answered with the current keyboard instead of doing nothing.
+        if text in REMOVED_BUTTONS:
+            await removed_feature_notice(update, context)
             return
         target = button_target(text)
         if target is None:
@@ -1477,7 +1485,7 @@ async def handle_reply_buttons(update: Update, context: ContextTypes.DEFAULT_TYP
             elif data[0] == "tasks":
                 await send_tasks_menu(sender)
             elif data[0] == "progress":
-                await progress_command(update, context)
+                await removed_feature_notice(update, context)
             elif data[0] == "exams":
                 await exams_command(update, context)
             elif data[0] == "start":
@@ -1523,7 +1531,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• 📅 <b>Schedule:</b> Today's lecture timetable & calendar\n"
         "• ✅ <b>Tasks:</b> Manage personal tasks & deadlines\n"
         "• 🍽️ <b>Mensa:</b> Today's cafeteria food menu\n"
-        "• 📊 <b>Progress:</b> Track study progress & completion\n"
         "• 📝 <b>Exams:</b> Open exam registrations & dates\n"
         "• 🔄 <b>Check:</b> Instantly scan for new files & grades\n"
         "• ⚙️ <b>Status:</b> Documents, tuition, WhatsApp & settings\n",

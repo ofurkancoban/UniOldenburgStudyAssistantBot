@@ -395,7 +395,6 @@ async def build_status_view(user_id: Optional[int]) -> tuple:
             keyboard.append([login_btn])
 
         keyboard.append([
-            InlineKeyboardButton("🎯 Tracked Courses", callback_data="sp_track_menu"),
             InlineKeyboardButton("📆 Semester & Calendar", callback_data="status_group|semester"),
         ])
         keyboard.append([
@@ -524,7 +523,7 @@ async def build_status_view(user_id: Optional[int]) -> tuple:
         [login_btn, InlineKeyboardButton("🚪 Logout", callback_data="studip_logout")],
         [InlineKeyboardButton("📄 Documents & Tuition", callback_data="status_group|docs_tuition"), InlineKeyboardButton("📆 Semester & Calendar", callback_data="status_group|semester")],
         row_tools,
-        [InlineKeyboardButton("🎯 Tracked Courses", callback_data="sp_track_menu"), InlineKeyboardButton("👤 Profile", callback_data="status_group|profile")],
+        [InlineKeyboardButton("👤 Profile", callback_data="status_group|profile")],
         [InlineKeyboardButton("⚙️ Admin Dashboard", callback_data="admin_menu")],
     ]
 

@@ -364,34 +364,3 @@ def extract_text_from_file(filename: str, content: bytes) -> Optional[str]:
             logging.warning("extract_text_from_file: HTML parse failed for %s: %s", filename, e)
             return None
     return None
-
-
-LECTURE_FILE_TOPIC_SYSTEM_PROMPT = (
-    "You are given raw extracted text from a university lecture file (slides or notes). "
-    "Respond with a single concise line (max 10-12 words) naming the specific academic topic or model covered "
-    "(e.g., 'Linear Regression and OLS Estimation' or 'Nash Equilibrium and Dynamic Games'). "
-    "Ignore administrative text, syllabus notices, and course titles. "
-    "Never return generic phrases like 'lecture slides', 'course overview', or 'chapter 1'. "
-    "No markdown, no quotes, plain text only."
-)
-
-
-async def summarize_lecture_file(filename: str, extracted_text: str,
-                                user_id: Optional[int] = None) -> Optional[str]:
-    """Turn a lecture file's extracted text into a short topic label for
-    the weekly study plan's "known topics per course" prompt input.
-    Truncates to the first 6000 characters before calling the LLM -
-    lecture slides front-load the agenda/outline, so this cheaply captures
-    the topic without needing the whole deck; this is also the feature's
-    only defense against unbounded prompt size, since no token-budget
-    handling exists anywhere else in this codebase."""
-    text = (extracted_text or "")[:6000].strip()
-    if not text or not _personal_ai_allowed(user_id):
-        return None
-    raw = await _call_openrouter(
-        LECTURE_FILE_TOPIC_SYSTEM_PROMPT,
-        f"Filename: {filename}\n\nExtracted text:\n{text}",
-        temperature=0,
-        can_send=lambda: _personal_ai_allowed(user_id),
-    )
-    return raw.strip() if raw else None
