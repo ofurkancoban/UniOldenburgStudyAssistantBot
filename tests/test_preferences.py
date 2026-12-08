@@ -118,7 +118,6 @@ class DailyLifeTests(unittest.TestCase):
         anchored = study_day.plan_day([], [dict(window)], day, anchor="wechloy")
         self.assertIsNone(plain["windows"][0]["campus"])
         self.assertEqual(anchored["windows"][0]["campus"], "wechloy")
-        self.assertEqual(anchored["windows"][0]["study_spot"], study_day.CAMPUS_INFO["wechloy"]["study_spot"])
         self.assertEqual(anchored["lunch"]["menu_loc_id"], "3")
         preferences.set_pref(8030, "campus_anchor", "haarentor")
         self.assertEqual(preferences.campus_anchor(8030), "haarentor")

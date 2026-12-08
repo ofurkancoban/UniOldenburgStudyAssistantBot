@@ -92,7 +92,7 @@ def life_view(user_id: int) -> tuple:
     text = (
         "🏫 <b>Daily life</b>\n\n"
         f"🏫 Home campus: {prefs.CAMPUS_ANCHORS[p['campus_anchor']]}\n"
-        "<i>Used for study spots and the mensa when your classes don't say where you are.</i>\n"
+        "<i>Used for the mensa when your classes don't say where you are.</i>\n"
         f"🍽️ Diet: {prefs.DIETS[p['diet']]}\n"
         "<i>The lunch pick in the morning summary and \"What should I eat?\" only show what fits.</i>\n"
         f"🚲 Between campuses: {'Bike (bus when it rains)' if travel == 'bike' else 'Bus'}"

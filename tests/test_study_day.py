@@ -44,11 +44,12 @@ class CampusTests(unittest.TestCase):
         for unknown in ("", None, "Online", "BigBlueButton", "Raum 12"):
             self.assertIsNone(study_day.campus_of(unknown), unknown)
 
-    def test_work_type_by_length(self):
-        kinds = {m: study_day.study_type(m)["key"] for m in (30, 59, 60, 89, 90, 180)}
-        self.assertEqual(kinds, {30: "micro", 59: "micro", 60: "focus", 89: "focus", 90: "deep", 180: "deep"})
-        self.assertIn("flashcards", study_day.study_type(45)["hint"].lower())
-        self.assertIn("problem sets", study_day.study_type(120)["hint"].lower())
+    def test_free_time_never_says_what_to_study(self):
+        events = [_event("09:00", "11:30", "Statistics"), _event("14:00", "16:00", "Econometrics")]
+        for w in schedule.plan_study_day(events, WED)["windows"]:
+            self.assertNotIn("study_type", w)
+            self.assertNotIn("study_spot", w)
+        self.assertFalse(hasattr(study_day, "study_type"))
 
 
 class LunchBreakTests(unittest.TestCase):
@@ -61,8 +62,6 @@ class LunchBreakTests(unittest.TestCase):
         self.assertEqual(_spans(plan["windows"]), [("11:30", "12:00"), ("12:45", "14:00"), ("16:00", "19:00")])
         after_lunch = plan["windows"][1]
         self.assertEqual(after_lunch["duration_minutes"], 75)
-        self.assertEqual(after_lunch["study_type"]["key"], "focus")
-        self.assertEqual(after_lunch["study_spot"], "BIS library, 2nd floor quiet room")
         self.assertIn("after lunch", after_lunch["description"])
         self.assertEqual(after_lunch["campus"], study_day.HAARENTOR)
 
@@ -72,8 +71,7 @@ class LunchBreakTests(unittest.TestCase):
         plan = schedule.plan_study_day(events, WED)
         self.assertEqual(_spans([plan["lunch"]]), [("12:00", "12:45")])
         self.assertEqual(plan["lunch"]["mensa"], "Mensa Uhlhornsweg")
-        self.assertEqual([(w["campus"], w["study_spot"]) for w in plan["windows"]],
-                         [(study_day.HAARENTOR, "BIS library, 2nd floor quiet room")])
+        self.assertEqual([w["campus"] for w in plan["windows"]], [study_day.HAARENTOR])
         # find_study_windows_for_day is the same plan without the lunch entry
         self.assertEqual(_spans(schedule.find_study_windows_for_day(events, WED)), _spans(plan["windows"]))
 
@@ -88,7 +86,7 @@ class LunchBreakTests(unittest.TestCase):
         plan = schedule.plan_study_day([], WED)
         self.assertEqual(_spans([plan["lunch"]]), [("12:30", "13:15")])
         self.assertEqual(_spans(plan["windows"]), [("09:30", "12:30"), ("13:30", "16:30"), ("17:00", "19:00")])
-        self.assertIsNone(plan["windows"][0]["study_spot"])  # no class: campus unknown
+        self.assertIsNone(plan["windows"][0]["campus"])  # no class: campus unknown
 
     def test_no_lunch_when_no_45_minutes_are_free_at_midday(self):
         events = [_event("11:00", "12:30"), _event("13:00", "15:00")]
@@ -117,7 +115,6 @@ class CampusTravelTests(unittest.TestCase):
         self.assertEqual(_spans([gap]), [("10:20", "12:00")])  # then lunch 12:00-12:45
         self.assertEqual(gap["travel_minutes"], 20)
         self.assertEqual(gap["campus"], study_day.WECHLOY)
-        self.assertEqual(gap["study_spot"], "BIS Wechloy branch library or the W3 tables")
         plan = schedule.plan_study_day(events, WED)
         lunch = plan["lunch"]
         self.assertEqual(_spans([lunch]), [("12:00", "12:45")])  # always 45 minutes
@@ -139,10 +136,10 @@ class CampusTravelTests(unittest.TestCase):
         self.assertEqual(_spans([gap]), [("10:00", "11:30")])
 
     def test_gap_too_short_after_travel_is_dropped(self):
-        # 60 minutes minus 20 minutes of travel leaves 40: still a micro block
+        # 60 minutes minus 20 minutes of travel leaves 40: still worth showing
         events = [_event("09:00", "10:00", location="A05 1-161"), _event("11:00", "12:00", location="W02 1-148")]
         gap = schedule.find_study_windows_for_day(events, WED)[0]
-        self.assertEqual((gap["duration_minutes"], gap["study_type"]["key"]), (40, "micro"))
+        self.assertEqual(gap["duration_minutes"], 40)
 
 
 class StudyPlanWindowTests(unittest.TestCase):
@@ -169,9 +166,8 @@ class MenuHighlightTests(unittest.TestCase):
         plan = schedule.plan_study_day(events, WED)
         lines = schedule._plan_entry_lines(plan["lunch"], menu="Falafel Bowl & dessert")
         self.assertEqual(lines, ["🥗 `12:00–12:45` Lunch at Mensa Uhlhornsweg (Falafel Bowl & dessert)"])
-        deep = schedule._plan_entry_lines(plan["windows"][2])
-        self.assertIn("Deep work", deep[1])
-        self.assertIn("BIS library, 2nd floor quiet room", deep[1])
+        free = schedule._plan_entry_lines(plan["windows"][2])
+        self.assertEqual(free, ["🕒 `16:00–19:00` (3h) - After Econometrics"])
 
 
     def test_wechloy_menu_comes_from_the_studierendenwerk_widget(self):
@@ -276,60 +272,6 @@ class StudyPackTests(unittest.TestCase):
         self.assertEqual([(f["name"], f["kind"]) for f in picked],
                          [("Problem_Set_2.pdf", "problem_set"), ("Lecture_4.pdf", "slides")])
 
-    def test_course_is_the_next_class_then_the_last_then_a_deadline(self):
-        now = _at(WED, "10:00")
-        self.assertEqual(study_plan.study_pack_course({"before_cid": "c1", "after_cid": "c2"}, self.UID, now),
-                         ("c1", "Econometrics"))
-        self.assertEqual(study_plan.study_pack_course({"after_cid": "c2"}, self.UID, now), ("c2", "Statistics"))
-        tasks = [{"user_id": self.UID, "text": "PS 2", "course": "Statistics",
-                  "due_time": (now + timedelta(days=2)).isoformat()}]
-        with mock.patch.object(study_plan, "user_tasks", lambda uid: [t for t in tasks if t.get("user_id") == uid]):
-            self.assertEqual(study_plan.study_pack_course({}, self.UID, now), ("c2", "Statistics"))
-        with mock.patch.object(study_plan, "user_tasks", lambda uid: []):
-            self.assertIsNone(study_plan.study_pack_course({}, self.UID, now))
-
-    def test_pack_message_with_deadline_and_download_buttons(self):
-        events = [_event("09:00", "10:00", "Statistics", cid="c2"), _event("12:00", "14:00", "Econometrics", cid="c1")]
-        window = schedule.find_study_windows_for_day(events, WED)[0]  # 10:00-12:00, before Econometrics
-        now = window["start_dt"]
-        tasks = [
-            {"user_id": self.UID, "text": "Problem Set 2", "course": "Econometrics", "due_time": "2026-11-06T23:59:00+01:00"},
-            {"user_id": 999, "text": "someone else's", "course": "Econometrics", "due_time": "2026-11-05T12:00:00+01:00"},
-        ]
-
-        async def files(cid, session=None):
-            self.assertEqual(cid, "c1")
-            return [("Problem Sets", {"name": "Problem_Set_2.pdf", "url": "p2", "modified_iso": "2026-11-02T10:00:00+01:00"}),
-                    (None, {"name": "Lecture_4.pdf", "url": "u4", "modified_iso": "2026-11-03T10:00:00+01:00"})]
-
-        cache: dict = {}
-        with mock.patch.object(study_plan, "_list_course_files_deep", files), \
-                mock.patch.object(study_plan, "has_stored_login", lambda s: True), \
-                mock.patch.object(study_plan, "user_tasks", lambda uid: [t for t in tasks if t.get("user_id") == uid]), \
-                mock.patch.object(study_plan, "link_cache", cache):
-            text, markup = asyncio.run(study_plan.build_study_pack(window, self.UID, now))
-        self.assertIn("STUDY BLOCK STARTED", text)
-        self.assertIn("<b>Econometrics</b>", text)
-        self.assertIn("Deep work", text)
-        self.assertIn("Problem Set 2", text)
-        self.assertNotIn("someone else", text)
-        *file_rows, feedback = markup.inline_keyboard
-        buttons = [row[0] for row in file_rows]
-        self.assertEqual([b.text for b in buttons], ["📝 Problem_Set_2.pdf", "📊 Lecture_4.pdf"])
-        start_ts = int(window["start_dt"].timestamp())
-        self.assertEqual([b.callback_data for b in feedback], [f"sp_block|4242|{start_ts}|done", f"sp_block|4242|{start_ts}|skipped"])
-        sid = buttons[0].callback_data.split("|", 1)[1]
-        self.assertTrue(buttons[0].callback_data.startswith("file|"))
-        self.assertEqual((cache[sid]["cid"], cache[sid]["url"], cache[sid]["user_id"]), ("c1", "p2", self.UID))
-
-    def test_pack_without_course_still_describes_the_block(self):
-        window = schedule.find_study_windows_for_day([], WED)[0]
-        with mock.patch.object(study_plan, "user_tasks", lambda uid: []):
-            text, markup = asyncio.run(study_plan.build_study_pack(window, self.UID, window["start_dt"]))
-        self.assertIn("Study block", text)
-        self.assertEqual(len(markup.inline_keyboard), 1)  # just the Studied / Skipped answer
-        self.assertTrue(markup.inline_keyboard[0][0].callback_data.startswith("sp_block|"))
-
 
 class _FrozenDateTime(datetime):
     frozen: datetime
@@ -351,32 +293,22 @@ class StudyReminderTests(unittest.TestCase):
         cache: dict = {}
         _FrozenDateTime.frozen = moment
 
-        async def fake_pack(window, user_id, now):
-            return f"PACK {window['start_dt']:%H:%M} for {user_id}", None
-
         with mock.patch.object(schedule, "datetime", _FrozenDateTime), \
                 mock.patch.object(schedule, "get_calendar_events", mock.AsyncMock(return_value=events)), \
                 mock.patch.object(schedule, "get_user_session", lambda uid=None: None), \
                 mock.patch.object(schedule, "get_weather_snapshot", mock.AsyncMock(return_value=None)), \
                 mock.patch.object(schedule, "load_reminders_cache", lambda user_id=None: cache), \
-                mock.patch.object(schedule, "save_reminders_cache", lambda data, user_id=None: None), \
-                mock.patch.object(study_plan, "build_study_pack", fake_pack):
+                mock.patch.object(schedule, "save_reminders_cache", lambda data, user_id=None: None):
             asyncio.run(schedule.check_calendar_reminders(bot, 4242, silent=True))
             asyncio.run(schedule.check_calendar_reminders(bot, 4242, silent=True))  # the next cycle
         return [m["text"] for m in sent]
 
-    def test_pack_is_sent_once_when_the_block_starts(self):
-        events = [_event("09:00", "10:00", "Statistics"), _event("12:00", "14:00", "Econometrics")]
-        texts = self._run_at(_at(WED, "10:04"), events)
-        self.assertEqual([t for t in texts if t.startswith("PACK")], ["PACK 10:00 for 4242"])
-
-    def test_reminder_before_the_block_shows_type_and_spot(self):
+    def test_no_automatic_study_window_notifications_are_sent(self):
         events = [_event("09:00", "09:30", "Statistics"), _event("12:00", "14:00", "Econometrics")]
-        texts = self._run_at(_at(WED, "09:00"), events)  # block 09:30-12:00 starts in 30 minutes
-        reminder = [t for t in texts if "STUDY TIME REMINDER" in t]
-        self.assertEqual(len(reminder), 1)
-        self.assertIn("Deep work", reminder[0])
-        self.assertIn("BIS library", reminder[0])
+        before_block = self._run_at(_at(WED, "09:00"), events)
+        at_block = self._run_at(_at(WED, "09:34"), events)
+        self.assertEqual([t for t in before_block if "STUDY TIME REMINDER" in t], [])
+        self.assertEqual([t for t in at_block if "STUDY BLOCK STARTED" in t], [])
 
 
     def test_lecture_reminder_warns_about_a_tight_campus_switch(self):
@@ -625,101 +557,6 @@ class CatchUpTests(unittest.TestCase):
         self.assertIsNone(asyncio.run(study_plan.build_catch_up_buttons({}, 1)))
 
 
-class StudyBlockFeedbackTests(unittest.TestCase):
-    UID = 6161
-
-    def setUp(self):
-        from unibot import storage
-        activate_student(self.UID)
-        storage.save_personal_record(self.UID, "study_blocks", {})
-
-    def _press(self, data, markup=None, slot=None):
-        parts = data.split("|")
-        if len(parts) == 3 and int(parts[1]) in (1, 2, 3):
-            parts[1] = str(int(_at(WED, f"{8 + int(parts[1]):02d}:00").timestamp()))
-            data = "|".join(parts)
-            storage.record_study_block(self.UID, int(parts[1]), "sent", "Econometrics")
-        query = mock.MagicMock()
-        query.data = data
-        query.from_user.id = self.UID
-        query.answer = mock.AsyncMock()
-        query.edit_message_reply_markup = mock.AsyncMock()
-        query.edit_message_text = mock.AsyncMock()
-        query.message.reply_markup = markup
-        query.message.text_html = "📚 <b>STUDY BLOCK STARTED</b>"
-        with mock.patch.object(study_plan, "find_makeup_slot", mock.AsyncMock(return_value=slot)):
-            run_handler(study_plan.handle_study_block_feedback, mock.MagicMock(callback_query=query), None)
-        return query
-
-    def test_answers_are_logged_and_summarised(self):
-        from unibot import storage
-        now = _at(WED, "18:00")
-        for hour, status in ((9, "done"), (11, "skipped"), (14, None), (16, "done")):
-            ts = int(_at(WED, f"{hour:02d}:00").timestamp())
-            storage.record_study_block(self.UID, ts, "sent", "Econometrics")
-            if status:
-                self._press(f"sp_block|{ts}|{status}")
-        self.assertEqual(study_plan.study_block_summary_line(self.UID, now),
-                         "📊 <b>Study blocks last week:</b> 2 of 4 used (1 skipped, 1 unanswered)")
-        self.assertEqual(study_plan.study_block_summary_line(999, now), "")
-        self.assertEqual(storage.study_block_log(self.UID, 0, now.timestamp())[1]["course"], "Econometrics")
-
-    def test_the_answer_replaces_the_buttons_and_keeps_the_files(self):
-        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton("📊 Lecture_4.pdf", callback_data="file|abc")],
-                                       [InlineKeyboardButton("✅ Studied", callback_data="sp_block|1|done"),
-                                        InlineKeyboardButton("⏭ Skipped", callback_data="sp_block|1|skipped")]])
-        query = self._press("sp_block|1|done", markup)
-        rows = query.edit_message_reply_markup.await_args.args[0].inline_keyboard
-        self.assertEqual([[b.callback_data for b in r] for r in rows], [["file|abc"], ["sp_block|answered"]])
-        self._press("sp_block|answered")  # tapping the answer again does nothing
-
-    def test_repeated_skips_are_mentioned_in_the_next_pack(self):
-        from unibot import storage
-        for hour in (9, 11):
-            ts = int(_at(WED, f"{hour:02d}:00").timestamp())
-            storage.record_study_block(self.UID, ts, "sent", "Econometrics")
-            storage.record_study_block(self.UID, ts, "skipped")
-        events = [_event("09:00", "10:00", "Statistics", cid="c2"), _event("16:00", "18:00", "Econometrics", cid="c1")]
-        window = schedule.find_study_windows_for_day(events, WED)[-2]
-        with mock.patch.object(study_plan, "_list_course_files_deep", mock.AsyncMock(return_value=[])), \
-                mock.patch.object(study_plan, "user_tasks", lambda uid: []), \
-                mock.patch.object(study_plan.state, "user_courses_map", {self.UID: {"c1": "Econometrics"}}):
-            text, _ = asyncio.run(study_plan.build_study_pack(window, self.UID, _at(WED, "14:00")))
-        self.assertIn("skipped the last 2 blocks", text)
-
-    def test_reminder_logs_the_sent_pack(self):
-        from unibot import storage
-        events = [_event("09:00", "10:00", "Statistics"), _event("12:00", "14:00", "Econometrics")]
-        StudyReminderTests()._run_at(_at(WED, "10:04"), events)  # uses its own user 4242
-        log = storage.study_block_log(4242, 0, _at(WED, "23:00").timestamp())
-        self.assertEqual([b["status"] for b in log if b["ts"] == int(_at(WED, "10:00").timestamp())], ["sent"])
-
-
-    def test_a_skip_offers_a_make_up_slot(self):
-        slot = {"start_dt": _at(WED, "16:00"), "end_dt": _at(WED, "18:00"), "duration_minutes": 120,
-                "study_spot": "BIS library, 2nd floor quiet room"}
-        query = self._press("sp_block|1|skipped", slot=slot)
-        text = query.edit_message_text.await_args.args[0]
-        self.assertTrue(text.startswith("📚 <b>STUDY BLOCK STARTED</b>\n↪️ <b>Make-up slot:</b> Wed 16:00–18:00"))
-        self.assertIn("BIS library", text)
-        none = self._press("sp_block|2|skipped", slot=None)
-        self.assertIn("weekly plan will make room", none.edit_message_text.await_args.args[0])
-        done = self._press("sp_block|3|done", slot=slot)
-        done.edit_message_text.assert_not_awaited()  # no make-up for a block that happened
-
-    def test_make_up_slot_is_the_next_window(self):
-        events = [_event("09:00", "12:00", "Statistics"), _event("13:00", "15:00", "Econometrics")]
-        with mock.patch.object(study_plan, "get_user_session", lambda uid=None: None), \
-                mock.patch.object(study_plan, "get_calendar_events", mock.AsyncMock(return_value=events)):
-            slot = asyncio.run(study_plan.find_makeup_slot(self.UID, _at(WED, "12:10")))
-        self.assertEqual(slot["start_dt"].strftime("%a %H:%M"), "Wed 15:00")
-        with mock.patch.object(study_plan, "get_user_session", lambda uid=None: None), \
-                mock.patch.object(study_plan, "get_calendar_events", mock.AsyncMock(return_value=events)):
-            naive = asyncio.run(study_plan.find_makeup_slot(self.UID, _at(WED, "12:10").replace(tzinfo=None)))
-        self.assertEqual(naive["start_dt"].strftime("%a %H:%M"), "Wed 15:00")
-
-
 class TransientTelegramErrorLogTests(unittest.TestCase):
     def _record(self, exc, name="telegram.ext.Updater", level=40):
         import logging
@@ -879,37 +716,6 @@ class CampusLunchPickTests(unittest.TestCase):
         self.assertEqual([i["name"] for i in items], ["Chili sin carne"])  # the pork dish stays hidden
         self.assertEqual(send.await_args.kwargs, {"skip_unmatched": True, "loc_id": "3"})
 
-
-
-class ShortSessionTests(unittest.TestCase):
-    UID = 7171
-
-    def test_often_skipped_courses(self):
-        from unibot import storage
-        now = _at(WED, "20:00")
-        for hour, course, status in ((9, "Econometrics", "skipped"), (10, "Econometrics", "skipped"),
-                                     (11, "Econometrics", "done"), (12, "Statistics", "skipped"),
-                                     (13, "Statistics", "done"), (14, "Statistics", "done"), (15, "Biology", "skipped")):
-            ts = int(_at(WED, f"{hour:02d}:00").timestamp())
-            storage.record_study_block(self.UID, ts, "sent", course)
-            storage.record_study_block(self.UID, ts, status)
-        # Econometrics 2 of 3 skipped; Statistics 1 of 3; Biology only one answer
-        self.assertEqual(study_plan.often_skipped_courses(self.UID, now), {"Econometrics"})
-
-    def test_short_courses_get_capped_blocks(self):
-        start = _at(WED, "10:00")
-        gaps = [{"start_dt": start, "end_dt": start + timedelta(hours=2), "date_key": WED}]
-        unit = {"file": "L1.pdf", "label": "Lecture 1", "date": None,
-                "tasks": [{"key": "t1", "title": "Read Lecture 1", "remaining": 120}]}
-        rows = [{"cid": "c1", "name": "Econometrics", "backlog": [unit], "exam_practice": [], "upcoming": [],
-                 "dated": False, "backlog_minutes": 120}]
-        week = WED - timedelta(days=WED.weekday())
-        with mock.patch.object(study_plan, "_split_gaps_into_blocks", lambda g: [(start, start + timedelta(hours=2))]), \
-                mock.patch.object(study_plan, "_unit_label", lambda u: u["label"]):
-            normal = schedule.schedule_study_sessions(gaps, rows, [], week)
-            short = schedule.schedule_study_sessions(gaps, rows, [], week, {"Econometrics"})
-        self.assertEqual(sum(p["minutes"] for p in normal["sessions"][0]["pieces"]), 120)
-        self.assertEqual([p["minutes"] for p in short["sessions"][0]["pieces"]], [45])
 
 
 class RestartLogTests(unittest.TestCase):

@@ -371,7 +371,6 @@ async def build_status_view(user_id: Optional[int]) -> tuple:
         weather_location = load_weather_location(user_id)
         weather_location_label = (html.escape(f"{weather_location['name']}, {weather_location['country']}")
                                   if weather_location else "Uni Oldenburg (default)")
-        study_plan_enabled = get_pref(user_id, "weekly_study_plan")
 
         text = (
             "━━━━━━━━━━━━━━━━━\n"
@@ -382,7 +381,6 @@ async def build_status_view(user_id: Optional[int]) -> tuple:
             f"🔑 <b>Connection:</b> {studip_status}\n"
             f"📆 <b>Current Semester:</b> {default_semester_label}\n"
             f"📍 <b>Campus / Weather:</b> {weather_location_label}\n"
-            f"📘 <b>Weekly Study Plan:</b> {'✅ Enabled' if study_plan_enabled else '🔲 Disabled'}\n"
         )
         if not user_logged_in:
             text += "\n💡 <i>Connect your Stud.IP account below to access your personal courses, files, and deadlines.</i>"
@@ -516,9 +514,6 @@ async def build_status_view(user_id: Optional[int]) -> tuple:
 
     wardrobe_enabled = bool(get_pref(user_id, "outfit"))
     text += f"\n👔 Daily Outfit Suggestion: {'✅ On' if wardrobe_enabled else '🔲 Off'}"
-
-    study_plan_enabled = get_pref(user_id, "weekly_study_plan")
-    text += f"\n📘 Weekly Study Plan: {'✅ On' if study_plan_enabled else '🔲 Off'}"
 
     row_tools = [
         InlineKeyboardButton("👔 Wardrobe & Weather", callback_data="outfit_menu"),
@@ -849,7 +844,7 @@ async def handle_admin_callbacks(update: Update, context: ContextTypes.DEFAULT_T
 
     # actions on one user redraw that user's detail view afterwards
     action, _, raw_target = data.partition("|")
-    if action in ("admin_toggle_user", "admin_role_user", "admin_revoke_user"):
+    if action in ("admin_toggle_user", "admin_block_user", "admin_role_user", "admin_revoke_user"):
         try:
             target_id = int(raw_target)
         except ValueError:
@@ -866,12 +861,16 @@ async def handle_admin_callbacks(update: Update, context: ContextTypes.DEFAULT_T
             notice = "Stud.IP session revoked and credentials cleared."
         else:
             if _is_protected_admin(target_id) or target_id == user.id:
-                await query.answer("Cannot modify this administrator." if action == "admin_toggle_user"
+                await query.answer("Cannot modify this administrator." if action != "admin_role_user"
                                    else "Cannot change this administrator's role.", show_alert=True)
                 return
             target = db.get_user(target_id)
-            if target and action == "admin_toggle_user":
-                new_state = not target["is_active"]
+            if target and action == "admin_block_user" and not target["is_active"]:
+                # The new-student notice goes to every admin: a second admin
+                # tapping Block must not undo the first one's block.
+                notice = "User is already blocked."
+            elif target and action in ("admin_toggle_user", "admin_block_user"):
+                new_state = action == "admin_toggle_user" and not target["is_active"]
                 db.set_user_active(target_id, new_state)
                 if not new_state:
                     # Blocking an account must also stop already-running or

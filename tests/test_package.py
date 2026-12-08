@@ -199,7 +199,7 @@ class HandlerTableTests(unittest.TestCase):
     """Builds the real Application offline (no login, no network)."""
 
     # number of app.add_handler(...) calls in the original main()
-    EXPECTED_HANDLERS = 137
+    EXPECTED_HANDLERS = 134
 
     @classmethod
     def setUpClass(cls):
@@ -236,7 +236,7 @@ class HandlerTableTests(unittest.TestCase):
             if isinstance(h, CommandHandler):
                 commands.extend(h.commands)
         self.assertEqual(len(commands), len(set(commands)))
-        for expected in ("start", "status", "login", "logout", "studyplan", "healthcheck"):
+        for expected in ("start", "status", "login", "logout", "progress", "healthcheck"):
             self.assertIn(expected, commands)
 
 

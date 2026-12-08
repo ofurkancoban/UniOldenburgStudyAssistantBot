@@ -32,7 +32,6 @@ from unibot.storage import (
     personal_record,
     save_general_cache,
     save_personal_record,
-    record_study_block,
     load_general_cache,
     load_reminders_cache,
     user_tasks,
@@ -340,87 +339,47 @@ async def _check_calendar_reminders(bot, chat_id, silent: bool = False):
                     delivery_ok = False
                     logging.error("Failed to send reminder for %s: %s", title, e)
 
-        # Study window reminders (30 minutes before, window: 25-35 minutes)
+        # Free time reminders (30 minutes before, window: 25-35 minutes). They
+        # only say when the student is free, never what to study.
         if not getattr(events, "complete", True):
-            return False  # unknown appointments must not become free study time
-        today_windows = find_study_windows_for_day(events, now.date(), user_id=chat_id)
-        for w in today_windows:
+            return False  # unknown appointments must not become free time
+        for w in find_study_windows_for_day(events, now.date(), user_id=chat_id):
             if (not db.private_context_is_current(chat_id)
                     or not is_user_allowed(chat_id) or lifecycle_state(chat_id) != ACTIVE):
                 break
             start_dt = w.get("start_dt")
             if not start_dt:
                 continue
-
-            diff = start_dt - now
-            minutes_left = diff.total_seconds() / 60
-            if 25 < minutes_left <= 35:
-                study_key = f"study_remind|{w['date_key']}|{int(start_dt.timestamp())}"
-                if study_key in reminders:
-                    continue
-
-                duration_str = _format_hours(w["duration_minutes"])
-                desc = w.get("description", "focused study window")
-                desc_formatted = html.escape(desc[0].upper() + desc[1:] if desc else "Focused study window")
-                kind = w.get("study_type") or {}
-                extra = ""
-                if kind:
-                    extra += f"{kind['emoji']} <b>{kind['label']}</b>: {html.escape(kind['hint'])}\n"
-                if travel_note(w):
-                    extra += f"{html.escape(travel_note(w) or '')}\n"
-                if w.get("study_spot"):
-                    extra += f"📍 {html.escape(w['study_spot'])}\n"
-                text = (
-                    "🔔 <b>STUDY TIME REMINDER</b>\n"
-                    "━━━━━━━━━━━━━━━━━━\n"
-                    "📚 <b>Good Time to Study</b>\n"
-                    f"🕒 Starting in <b>{int(minutes_left)} minutes</b> ({start_dt:%H:%M} – {w['end_dt']:%H:%M})\n"
-                    f"⏳ Duration: <b>{duration_str}</b>\n"
-                    f"💡 <i>{desc_formatted}</i>\n"
-                    f"{extra}"
-                    "━━━━━━━━━━━━━━━━━━"
-                )
-                keyboard = [
-                    [
-                        InlineKeyboardButton("📅 Today's Plan", callback_data="calendar_today"),
-                        InlineKeyboardButton("📆 Week Plan", callback_data="calendar_weekly"),
-                    ]
-                ]
-                reply_markup = InlineKeyboardMarkup(keyboard)
-                try:
-                    if (not db.private_context_is_current(chat_id)
-                            or not is_user_allowed(chat_id) or lifecycle_state(chat_id) != ACTIVE):
-                        break
-                    await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=reply_markup)
-                    logging.info("🔔 Sent study session reminder for %s to %s", desc, chat_id)
-                    reminders[study_key] = int(now.timestamp())
-                    updated = True
-                except Exception as e:
-                    delivery_ok = False
-                    logging.error("Failed to send study session reminder: %s", e)
-
-            # The block has just started: send the study pack (course, work
-            # type, deadlines and the files to open right away).
-            if -STUDY_PACK_LATE_MINUTES < minutes_left <= 0:
-                start_key = f"study_start|{w['date_key']}|{int(start_dt.timestamp())}"
-                if start_key in reminders:
-                    continue
-                from unibot.study_plan import build_study_pack, study_pack_course
-                try:
-                    pack_text, pack_markup = await build_study_pack(w, chat_id, now)
-                    if (not db.private_context_is_current(chat_id)
-                            or not is_user_allowed(chat_id) or lifecycle_state(chat_id) != ACTIVE):
-                        break
-                    await bot.send_message(chat_id=chat_id, text=pack_text, parse_mode="HTML", reply_markup=pack_markup)
-                    logging.info("📚 Sent study pack for the %s block to %s", f"{start_dt:%H:%M}", chat_id)
-                    reminders[start_key] = int(now.timestamp())
-                    updated = True
-                    course = study_pack_course(w, chat_id, now)
-                    record_study_block(chat_id, int(start_dt.timestamp()), "sent", course[1] if course else None,
-                                       w["duration_minutes"])
-                except Exception as e:
-                    delivery_ok = False
-                    logging.error("Failed to send study pack: %s", e)
+            minutes_left = (start_dt - now).total_seconds() / 60
+            if not 25 < minutes_left <= 35:
+                continue
+            free_key = f"study_remind|{w['date_key']}|{int(start_dt.timestamp())}"
+            if free_key in reminders:
+                continue
+            desc = w.get("description") or ""
+            desc_line = f"💡 <i>{html.escape(desc[0].upper() + desc[1:])}</i>\n" if desc else ""
+            note = travel_note(w)
+            travel_line = f"{html.escape(note)}\n" if note else ""
+            text = (
+                "🔔 <b>FREE TIME REMINDER</b>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+                f"🕒 Free in <b>{int(minutes_left)} minutes</b> ({start_dt:%H:%M} – {w['end_dt']:%H:%M})\n"
+                f"⏳ Duration: <b>{_format_hours(w['duration_minutes'])}</b>\n"
+                f"{desc_line}{travel_line}"
+                "━━━━━━━━━━━━━━━━━━"
+            )
+            reply_markup = InlineKeyboardMarkup([[
+                InlineKeyboardButton("📅 Today's Plan", callback_data="calendar_today"),
+                InlineKeyboardButton("📆 Week Plan", callback_data="calendar_weekly"),
+            ]])
+            try:
+                await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=reply_markup)
+                logging.info("🔔 Sent free time reminder (%s) to %s", f"{start_dt:%H:%M}", chat_id)
+                reminders[free_key] = int(now.timestamp())
+                updated = True
+            except Exception as e:
+                delivery_ok = False
+                logging.error("Failed to send free time reminder: %s", e)
 
         # Cleanup old reminders (older than 24 hours)
         cutoff = now.timestamp() - 86400
@@ -983,7 +942,7 @@ async def _lunch_menu_highlight(lunch: Optional[dict], session) -> Optional[str]
 
 
 def _plan_entry_lines(entry: dict, indent: str = "", menu: Optional[str] = None, remaining: bool = False) -> list[str]:
-    """Markdown lines for one study window or the lunch break."""
+    """Markdown lines for one free time window or the lunch break."""
     span = f"`{entry['start_dt']:%H:%M}–{entry['end_dt']:%H:%M}`"
     if entry.get("kind") == "lunch":
         dishes = f" ({_md(menu)})" if menu else ""
@@ -993,19 +952,11 @@ def _plan_entry_lines(entry: dict, indent: str = "", menu: Optional[str] = None,
     else:
         length = f" ({_format_hours(entry['duration_minutes'])})"
     desc = entry.get("description", "")
-    desc_formatted = desc[0].upper() + desc[1:] if desc else "Study window"
+    desc_formatted = desc[0].upper() + desc[1:] if desc else "Free time"
     lines = [f"{indent}🕒 {span}{length} - {_md(desc_formatted)}"]
-    kind = entry.get("study_type") or {}
-    details = []
-    if kind:
-        details.append(f"{kind['emoji']} {kind['label']}")
     note = travel_note(entry)
     if note:
-        details.append(note)
-    if entry.get("study_spot"):
-        details.append(f"📍 {entry['study_spot']}")
-    if details:
-        lines.append(f"{indent}   " + _md(" · ".join(details)))
+        lines.append(f"{indent}   " + _md(note))
     return lines
 
 
@@ -1056,7 +1007,7 @@ async def send_daily_calendar(sender, events: list, target_date, week_start):
         if user_id is not None and (
                 not is_user_allowed(user_id) or not db.private_context_is_current(user_id)):
             return
-        gap_lines = ["\n📚 *Good Times to Study*", "━━━━━━━━━━━━━━━━━━"]
+        gap_lines = ["\n🕒 *Free Time*", "━━━━━━━━━━━━━━━━━━"]
         for entry in sorted(study_windows + ([lunch] if lunch else []), key=lambda e: e["start_dt"]):
             gap_lines.extend(_plan_entry_lines(entry, menu=menu, remaining=bool(entry.get("is_remaining"))))
         text += "\n" + "\n".join(gap_lines)
@@ -1064,9 +1015,9 @@ async def send_daily_calendar(sender, events: list, target_date, week_start):
         all_today_windows = find_study_windows_for_day(events, target_date, reference_now=None)
         if all_today_windows:
             gap_lines = [
-                "\n📚 *Good Times to Study*",
+                "\n🕒 *Free Time*",
                 "━━━━━━━━━━━━━━━━━━",
-                "✅ _All scheduled study windows for today have ended._",
+                "✅ _All of today's free time has passed._",
             ]
             text += "\n" + "\n".join(gap_lines)
 
@@ -1109,19 +1060,17 @@ def _week_tasks_for_range(week_start, week_end, user_id: Optional[int] = None) -
     except Exception as e:
         logging.warning("_week_tasks_for_range: tasks fetch failed: %s", e)
         return []
-# "Good Times to Study" hints (daily view, weekly view, morning summary, narration)
+# Free time hints (daily view, weekly view, morning summary, narration)
 STUDY_WINDOW_DAY_START = dtime(9, 0)
 STUDY_WINDOW_DAY_END = dtime(19, 0)
 STUDY_WINDOW_BETWEEN_MIN_MINUTES = 60  # a gap squeezed between two classes
 STUDY_WINDOW_EDGE_MIN_MINUTES = 60  # before the first / after the last class
-# The study pack goes out when a block starts; a watcher cycle this late still sends it.
-STUDY_PACK_LATE_MINUTES = 10
 STUDY_WINDOW_REMAINING_MIN_MINUTES = 30  # today: still worth showing a window already under way
 
 FREE_DAY_SESSIONS = [
-    (dtime(9, 30), dtime(12, 30), "morning focus session"),
-    (dtime(13, 30), dtime(16, 30), "afternoon focus session"),
-    (dtime(17, 0), dtime(19, 0), "evening review session"),
+    (dtime(9, 30), dtime(12, 30), "free morning"),
+    (dtime(13, 30), dtime(16, 30), "free afternoon"),
+    (dtime(17, 0), dtime(19, 0), "free evening"),
 ]
 
 
@@ -1149,7 +1098,7 @@ def plan_study_day(events: list, target_date: date, reference_now: Optional[date
       - Free time after the last class (last class end to 19:00, if >= 60 mins).
     Bounds are the STUDY_WINDOW_* constants. study_day.plan_day then takes
     the travel time between campuses off, places the lunch break and adds
-    campus, study spot and work type to each window.
+    the campus to each window.
     Returns {"windows": [...], "lunch": {...} or None}.
     If `reference_now` is provided and target_date == reference_now.date(),
     dynamically excludes expired windows and updates ongoing windows to reflect
@@ -1379,7 +1328,7 @@ async def send_weekly_calendar(sender, events: list, week_start):
     all_study_windows = find_weekly_study_gaps(events, week_start)
 
     if all_study_windows:
-        gap_lines = ["\n📚 *Good Times to Study*", "━━━━━━━━━━━━━━━━━━"]
+        gap_lines = ["\n🕒 *Free Time*", "━━━━━━━━━━━━━━━━━━"]
         by_day: dict[date, list] = {}
         for g in all_study_windows:
             by_day.setdefault(g["date_key"], []).append(g)
@@ -2301,184 +2250,3 @@ async def schedule_fastenroll_job(chat_id: int, sem_id: Optional[str], target_ti
         )
         fastenroll_tasks.setdefault(chat_id, {})[sem_id] = task
         return f"🎯 Fast enroll scheduled for course {sem_id} at {when} (Europe/Berlin)."
-STUDY_PLAN_EXAM_WINDOW_DAYS = 21
-# Revision time the plan week should hold for a course with an exam: (at most this many days to the exam, minutes).
-# Past papers count towards it; what they do not cover is filled with plain revision of the studied material.
-EXAM_REVISION_MINUTES = ((3, 240), (7, 180), (14, 120), (21, 60))
-
-
-def exam_revision_minutes(days_until: int) -> int:
-    """How much revision the plan week should hold for an exam this many days away (0: too far or past)."""
-    if days_until < 0:
-        return 0
-    for limit, minutes in EXAM_REVISION_MINUTES:
-        if days_until <= limit:
-            return minutes
-    return 0
-
-
-STUDY_PLAN_MIN_PIECE_MINUTES = 20  # don't start a task in the last few minutes of a block
-STUDY_PLAN_PREP_URGENT_DAYS = 2  # class prep becomes top priority this many days before the class
-
-
-STUDY_PLAN_SHORT_SESSION_MINUTES = 45  # per block for a course the student keeps skipping
-
-
-def schedule_study_sessions(gaps: list, rows: list, exams: list, week_start, short_courses=frozenset()) -> dict:
-    """Fill next week's free blocks with concrete tasks (minutes, not whole
-    lectures): a long task is split across blocks, short ones share one.
-    Work items, per course in teaching order:
-    - catch-up: unfinished tasks of lectures already held,
-    - exam prep: past papers for courses with an exam within
-      STUDY_PLAN_EXAM_WINDOW_DAYS,
-    - class prep (dated courses, which expect students to come prepared):
-      material of classes up to the Monday after the plan week, due
-      before that class; urgent from STUDY_PLAN_PREP_URGENT_DAYS before,
-    - preview: the next lecture of a caught-up undated course.
-    Each block takes the most urgent item first; within the same urgency
-    it stays with the course it started with (less context switching),
-    then prefers the course with the most work left / closest exam.
-    A course in `short_courses` (names: the student skipped most of its
-    recent blocks) gets at most STUDY_PLAN_SHORT_SESSION_MINUTES per block,
-    so its sessions are short enough to actually happen.
-    Returns {"sessions": [...], "stats": {...}} where stats has the needed
-    vs. scheduled minutes per course and class prep that didn't fit."""
-    from unibot.study_plan import _split_gaps_into_blocks, _unit_label
-    exam_days: dict = {}
-    for e in exams:
-        cid = e.get("matched_cid")
-        if cid and (cid not in exam_days or e["days_until"] < exam_days[cid]):
-            exam_days[cid] = e["days_until"]
-
-    prep_until = week_start + timedelta(days=7)
-    items = []
-    for row in rows:
-        cid = row["cid"]
-        units = [("catch-up", None, u) for u in row["backlog"]]
-        if cid in exam_days:
-            units += [("exam prep", None, u) for u in row["exam_practice"]]
-        if row["dated"]:
-            for u in row["upcoming"]:
-                if u["date"] < week_start:
-                    units.append(("catch-up", None, u))  # its class happens before the plan week starts
-                elif u["date"] <= prep_until:
-                    units.append(("class prep", u["date"], u))
-        elif row["upcoming"] and not row["backlog"]:
-            units.append(("preview", None, row["upcoming"][0]))
-        for order, (reason, due, u) in enumerate(units):
-            for t in u["tasks"]:
-                if t["remaining"] > 0:
-                    items.append({
-                        "cid": cid, "course": row["name"], "unit": u["file"], "unit_label": _unit_label(u),
-                        "task_key": t["key"], "title": t["title"], "remaining": t["remaining"], "total": t["remaining"],
-                        "reason": reason, "due": due, "order": order,
-                    })
-
-    # exam revision: the closer the exam, the more of the week it gets; past papers count towards it
-    for row in rows:
-        cid = row["cid"]
-        if cid not in exam_days:
-            continue
-        want = exam_revision_minutes(exam_days[cid])
-        have = sum(t["remaining"] for u in row["exam_practice"] for t in u["tasks"] if t["remaining"] > 0)
-        missing = want - have
-        if missing >= STUDY_PLAN_MIN_PIECE_MINUTES:
-            days = exam_days[cid]
-            items.append({
-                "cid": cid, "course": row["name"], "unit": "exam-revision",
-                "unit_label": f"Exam revision ({days} day{'s' if days != 1 else ''} to go)",
-                "task_key": f"exam-revision-{week_start.isoformat()}",
-                "title": f"Revise for the exam in {days} day{'s' if days != 1 else ''}",
-                "remaining": missing, "total": missing, "reason": "exam prep", "due": None, "order": 999,
-            })
-
-    score = {r["cid"]: r["backlog_minutes"] / 60 + (STUDY_PLAN_EXAM_WINDOW_DAYS + 1 - exam_days[r["cid"]] if r["cid"] in exam_days else 0) for r in rows}
-    needed: dict[str, Any] = {}
-    for it in items:
-        if it["reason"] != "preview":
-            needed[it["cid"]] = needed.get(it["cid"], 0) + it["remaining"]
-
-    def urgency(it, day):
-        if it["reason"] == "class prep":
-            slack = (it["due"] - day).days
-            if slack <= 0:
-                return 1  # too late to prepare before class: plain catch-up now
-            return 0 if slack <= STUDY_PLAN_PREP_URGENT_DAYS else 1
-        return 2 if it["reason"] == "preview" else 1
-
-    blocks = _split_gaps_into_blocks(gaps)
-    sessions = []
-    for start, end in blocks:
-        day = start.date()
-        left = int((end - start).total_seconds() / 60)
-        pieces, block_cid = [], None
-        used: dict[str, int] = {}  # minutes per course in this block
-        while left >= STUDY_PLAN_MIN_PIECE_MINUTES:
-            pending = sorted(
-                (it for it in items if it["remaining"] > 0),
-                key=lambda it: (urgency(it, day), block_cid is not None and it["cid"] != block_cid, -score.get(it["cid"], 0), it["cid"], it["order"]),
-            )
-            chosen = None
-            for it in pending:
-                room = left
-                if it["course"] in short_courses:
-                    room = min(left, STUDY_PLAN_SHORT_SESSION_MINUTES - used.get(it["cid"], 0))
-                    if room < STUDY_PLAN_MIN_PIECE_MINUTES:
-                        continue
-                take = min(it["remaining"], room)
-                if 0 < it["remaining"] - take < STUDY_PLAN_MIN_PIECE_MINUTES:
-                    take = it["remaining"] - STUDY_PLAN_MIN_PIECE_MINUTES  # don't leave a crumb for later
-                if take >= it["remaining"] or take >= STUDY_PLAN_MIN_PIECE_MINUTES:
-                    chosen = (it, take)
-                    break
-            if not chosen:
-                break
-            it, take = chosen
-            pieces.append({
-                "cid": it["cid"], "course": it["course"], "unit": it["unit"], "unit_label": it["unit_label"],
-                "task_key": it["task_key"], "title": it["title"], "minutes": take, "reason": it["reason"],
-                "task_minutes": it["total"],
-            })
-            it["remaining"] -= take
-            left -= take
-            used[it["cid"]] = used.get(it["cid"], 0) + take
-            score[it["cid"]] = score.get(it["cid"], 0) - take / 60
-            block_cid = block_cid or it["cid"]
-        if pieces:
-            sessions.append({
-                "day": f"{start:%A}",
-                "date": day.isoformat(),
-                "start": f"{start:%H:%M}",
-                "end": f"{end:%H:%M}",
-                "pieces": pieces,
-            })
-
-    # "part 2/3" labels for tasks split across blocks (task keys are only
-    # unique per course: two courses can both have a "20261013" folder)
-    counts: dict = {}
-    for s in sessions:
-        for p in s["pieces"]:
-            k = (p["cid"], p["task_key"])
-            counts[k] = counts.get(k, 0) + 1
-    seen: dict = {}
-    for s in sessions:
-        for p in s["pieces"]:
-            k = (p["cid"], p["task_key"])
-            if counts[k] > 1:
-                seen[k] = seen.get(k, 0) + 1
-                p["part"] = f"{seen[k]}/{counts[k]}"
-
-    scheduled: dict = {}
-    for s in sessions:
-        for p in s["pieces"]:
-            if p["reason"] != "preview":
-                scheduled[p["cid"]] = scheduled.get(p["cid"], 0) + p["minutes"]
-    missed_prep = sorted({(it["course"], it["due"]) for it in items if it["reason"] == "class prep" and it["remaining"] > 0}, key=lambda x: x[1])
-    stats = {
-        "needed": needed,
-        "scheduled": scheduled,
-        "free_minutes": sum(int((e - s).total_seconds() / 60) for s, e in blocks),
-        "missed_prep": [(course, due.isoformat()) for course, due in missed_prep],
-        "names": {r["cid"]: r["name"] for r in rows},
-    }
-    return {"sessions": sessions, "stats": stats}

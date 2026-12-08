@@ -34,7 +34,6 @@ from unibot.config import (
     LOG_FILE,
 )
 from unibot.diagnostics import daily_digest, traffic_snapshot
-from unibot.preferences import get_pref
 from unibot.storage import (
     get_ai_personal_enabled,
     load_general_cache,
@@ -74,7 +73,7 @@ from unibot.monitoring import (
     watched_courses,
 )
 from unibot.exams import exam_action_cache
-from unibot.study_plan import index_course_files, prune_course_index, run_weekly_study_plan_job
+from unibot.study_plan import index_course_files, prune_course_index
 from unibot.tasks import check_task_reminders
 from unibot.study_week import weekly_report, weekly_report_due
 from unibot.wardrobe import outfit_digest_line, send_evening_outfit_preview, send_midday_weather_alert
@@ -203,34 +202,6 @@ def _get_active_user_ids() -> list[int]:
             and lifecycle_state(u["telegram_id"]) == ACTIVE]
 
 
-async def _run_weekly_study_plan_all_users(bot, active_uids, session, period: str):
-    progress_key = f"weekly_study_plan_delivery:{period}"
-    sent_ids = set(load_general_cache().get(progress_key) or [])
-    failed = []
-    for uid in active_uids:
-        if uid in sent_ids:
-            continue
-        if not is_user_allowed(uid) or lifecycle_state(uid) != ACTIVE:
-            continue
-        try:
-            user_session = get_user_session(uid) or session
-            with acting_as(uid):
-                result = await run_weekly_study_plan_job(bot, [uid], user_session, user_id=uid)
-                if (result is None or not db.private_context_is_current(uid)
-                        or not is_user_allowed(uid) or lifecycle_state(uid) != ACTIVE):
-                    continue
-            sent_ids.add(uid)
-            update_general_cache({progress_key: sorted(sent_ids)})
-        except Exception as e:
-            logging.warning("Weekly study plan failed for %s: %s", uid, e)
-            failed.append(uid)
-    if failed:
-        raise RuntimeError(f"Weekly study plan failed for {len(failed)} user(s)")
-    cache = load_general_cache()
-    cache.pop(progress_key, None)
-    save_general_cache(cache)
-
-
 async def _run_scheduled_jobs(bot, session, now: datetime):
     """Morning summary plus the weekly and daily background jobs."""
     # Morning summary: prepared ahead of time (AI lunch pick, outfit
@@ -239,20 +210,6 @@ async def _run_scheduled_jobs(bot, session, now: datetime):
     await _guarded("University proxy", ensure_uni_proxy)
     await _guarded("Nightly canary", run_canary_if_due, now)
     await _guarded("Morning summary", run_morning_summary_schedule, bot, active_uids, now)
-
-    # Weekly content-aware study plan (Sunday evening, opt-in toggle).
-    plan_uids = [uid for uid in active_uids if get_pref(uid, "weekly_study_plan")]
-    # Sunday evening, or Monday morning when the bot was down then: the
-    # period is the week of that Sunday, so a Monday run uses yesterday's
-    sunday = now if now.weekday() == 6 else now - timedelta(days=1)
-    plan_due = (now.weekday() == 6 and now.hour >= 18) or (now.weekday() == 0 and now.hour < 12)
-    if plan_due and plan_uids:
-        period = sunday.strftime("%G-W%V")
-        await _run_once_per_period(
-            "last_weekly_study_plan", period, "Weekly study plan",
-            "📘 Generating weekly study plan...", _run_weekly_study_plan_all_users,
-            bot, plan_uids, session, period,
-        )
 
     # Course material search index: once a day, only new/changed files.
     if GWDG_API_KEY and now.hour >= COURSE_INDEX_HOUR:

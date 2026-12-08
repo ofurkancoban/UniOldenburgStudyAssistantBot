@@ -161,13 +161,13 @@ def _format_schedule_section(today_events: list) -> str:
 
 
 def _format_study_windows_section(events: list, today_date, menu: Optional[str] = None) -> str:
-    """The day's study windows with their work type and study spot, and the
+    """The day's free time between classes and the
     lunch break (with the mensa's main dishes when `menu` is given)."""
     plan = plan_study_day(events, today_date)
     entries = plan["windows"] + ([plan["lunch"]] if plan["lunch"] else [])
     if not entries:
         return ""
-    study_lines = ["📚 <b>Good Times to Study:</b>"]
+    study_lines = ["🕒 <b>Free Time Today:</b>"]
     for g in sorted(entries, key=lambda e: e["start_dt"]):
         span = f"<code>{g['start_dt']:%H:%M}–{g['end_dt']:%H:%M}</code>"
         if g.get("kind") == "lunch":
@@ -175,14 +175,8 @@ def _format_study_windows_section(events: list, today_date, menu: Optional[str] 
             study_lines.append(f"🥗 {span} Lunch at {_h(g['mensa'])}{dishes}")
             continue
         desc = g.get("description", "")
-        desc_formatted = desc[0].upper() + desc[1:] if desc else "Study window"
+        desc_formatted = desc[0].upper() + desc[1:] if desc else "Free time"
         study_lines.append(f"🕒 {span} ({_format_hours(g['duration_minutes'])}) - {_h(desc_formatted)}")
-        kind = g.get("study_type") or {}
-        details = [f"{kind['emoji']} {kind['label']}"] if kind else []
-        if g.get("study_spot"):
-            details.append(f"📍 {g['study_spot']}")
-        if details:
-            study_lines.append("   " + _h(" · ".join(details)))
     return "\n\n" + "\n".join(study_lines)
 
 
@@ -390,7 +384,7 @@ async def _prepare_morning_summary(bot, user_ids) -> Optional[dict]:
             picks[key] = (food, *await _prepare_lunch_photo(food))
         return picks[key]
 
-    # Per student: their own timetable, study windows, tasks, exams, lunch and voice.
+    # Per student: their own timetable, free time, tasks, exams, lunch and voice.
     texts: dict[int, str] = {}
     voice_paths: dict[int, str] = {}
     menu_buttons: dict[int, str] = {}
@@ -470,7 +464,7 @@ async def _prepare_user_summary(uid: int, today_date, weather, lunch_at) -> tupl
         (_format_schedule_section(today_events) if calendar_available else
          "📅 <b>Today's schedule couldn't be loaded.</b> Sign in or try again later.") if show["classes"] else "",
         (_format_study_windows_section(events, today_date, menu=menu) if calendar_available else
-         "\n\n📚 <b>Study windows couldn't be calculated because the schedule is unavailable.</b>")
+         "\n\n🕒 <b>Free time couldn't be calculated because the schedule is unavailable.</b>")
         if show["study"] else "",
         f"\n\n{build_weather_text_line(weather_shown)}" if weather_shown else "",
         _format_tasks_section(today_tasks),
@@ -928,7 +922,7 @@ Structure:
 1. Open with a genuine, encouraging line about the week ahead - invent fresh wording every time, never reuse a stock phrase, make it feel spontaneous rather than a template.
 2. Naturally walk through the week day by day (or group similar/light days together): what's on, roughly when - like a friend giving them the lay of the week, not reading a bureaucratic agenda. Call out the busiest day(s) and any noticeably free day(s) if that's genuinely useful.
 3. If any tasks are due during the week, mention them too, woven into the same conversational flow - not as a separate announcement.
-4. If any good study windows (free gaps squeezed between two classes) are listed, mention the best one or two naturally, e.g. as a nudge for revision or homework - not a rigid list of every single one.
+4. If any free time (gaps between classes) is listed, mention the longest one or two naturally - only when they are free, never what to study or do in them, and not a rigid list of every single one.
 5. Close with one short, warm line wishing them a good week.
 
 Rules: plain spoken sentences only - no markdown, no emojis, no bullet points, no headers. Keep it under 160 words. Vary your phrasing and structure every time you're asked this, even for an identical week, since this must never sound canned or repetitive."""
@@ -976,7 +970,7 @@ async def build_ai_weekly_plan_narration(events: list, week_start, week_end, nam
             f"- {g['start_dt']:%A} {g['start_dt']:%H:%M}-{g['end_dt']:%H:%M} ({g['duration_minutes'] // 60}h{g['duration_minutes'] % 60:02d}m), between {g['after']} and {g['before']}"
             for g in study_gaps
         )
-        user_prompt += f"\n\nFree windows between classes this week, good for studying:\n{gaps_summary}\nMention the best one or two naturally as a nudge for revision/homework, not all of them, and not as a rigid list."
+        user_prompt += f"\n\nFree time between classes this week:\n{gaps_summary}\nMention the longest one or two naturally, only that the student is free then (never what to study or do), not all of them, and not as a rigid list."
 
     if name:
         user_prompt += f"\nAddress the listener by name at least once, naturally (their name is {name})."

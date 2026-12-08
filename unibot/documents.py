@@ -223,7 +223,22 @@ async def handle_file_audio_summary(update: Update, context: ContextTypes.DEFAUL
     await status_msg.edit_text(truncate_html(summary_card), parse_mode="HTML")
     if await cancel_if_stale():
         return
-    await _try_send_voice(query.message, clean_script, user_id=user_id)
+    try:
+        chat = getattr(query.message, "chat", None)
+        if chat is not None and hasattr(chat, "send_action"):
+            await chat.send_action("record_voice")
+    except Exception as exc:
+        logging.debug("Could not send record_voice chat action: %s", exc)
+    voice_sent = await _try_send_voice(query.message, clean_script, user_id=user_id)
+    if not voice_sent and not await cancel_if_stale():
+        fallback_card = (
+            f"{summary_card}\n\n"
+            "<i>⚠️ Audio narration is temporarily unavailable; text summary shown above.</i>"
+        )
+        try:
+            await status_msg.edit_text(truncate_html(fallback_card), parse_mode="HTML")
+        except Exception as exc:
+            logging.debug("Could not append voice fallback note: %s", exc)
 
 
 # A scanned or handwritten PDF gives pypdf next to nothing (55 characters

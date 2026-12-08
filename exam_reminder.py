@@ -20,6 +20,7 @@ cache) and decides what to announce. Both lower layers are re-exported here.
 
 import contextlib
 import contextvars
+import copy
 import functools
 import html
 import logging
@@ -27,7 +28,8 @@ import math
 import os
 import time
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -107,6 +109,37 @@ from stums_client import (  # noqa: F401 - the client layer, re-exported for cal
 WA_FORWARD_MARKUP = InlineKeyboardMarkup([[InlineKeyboardButton("📲 Forward to WA 📲", callback_data="forward_wa")]])
 
 TUITION_CHECK_SECONDS = 24 * 3600  # fee status changes rarely
+TUITION_DAILY_CHECK_HOUR = 8  # wait until morning on a new Berlin calendar day
+TUITION_REMIND_LATER_DAYS = (15, 7, 3, 2, 1)
+
+
+def parse_tuition_due_date(due_str: str) -> Optional[date]:
+    """Parse a StuMS tuition due date from US English (MM/DD/YYYY), German (DD.MM.YYYY),
+    ISO (YYYY-MM-DD), or DD/MM/YYYY formats."""
+    raw = (due_str or "").strip()
+    if not raw:
+        return None
+    for fmt in ("%m/%d/%Y", "%m/%d/%y", "%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(raw, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def format_tuition_due_date(due_str: str, parsed: Optional[date] = None) -> str:
+    """Format a tuition due date consistently as DD/MM/YYYY (e.g. 15/02/2027)."""
+    due = parsed if parsed is not None else parse_tuition_due_date(due_str)
+    if due is not None:
+        return due.strftime("%d/%m/%Y")
+    return (due_str or "").strip()
+
+
+def _tuition_invoice_key(inv: dict, due_date: Optional[date] = None) -> str:
+    period = (inv.get("period") or "").strip()
+    purpose = (inv.get("purpose") or "").strip()
+    due_part = due_date.isoformat() if due_date is not None else (inv.get("due_date") or "").strip()
+    return f"{period}|{purpose}|{due_part}"
 
 
 def _background_job(fn):
@@ -254,6 +287,27 @@ def _normalize_exam_cache(value) -> dict:
             datetime.fromisoformat(alert_date)
     except ValueError:
         tuition["last_alert_date"] = None
+    for date_field in ("last_check_date", "due_date_iso"):
+        val = tuition.get(date_field)
+        try:
+            if val is not None:
+                if not isinstance(val, str):
+                    raise ValueError
+                date.fromisoformat(val)
+        except ValueError:
+            tuition[date_field] = None
+    for str_field in ("invoice_key", "period", "remind_later_key"):
+        val = tuition.get(str_field)
+        if val is not None and not isinstance(val, str):
+            tuition[str_field] = None
+    sent_milestones = tuition.get("remind_later_sent")
+    if isinstance(sent_milestones, list):
+        tuition["remind_later_sent"] = sorted({
+            n for n in sent_milestones
+            if isinstance(n, int) and not isinstance(n, bool) and n in TUITION_REMIND_LATER_DAYS
+        })
+    else:
+        tuition["remind_later_sent"] = []
     cache["tuition_status"] = tuition
     return cache
 
@@ -780,6 +834,51 @@ async def check_grade_reminders(session, bot, broadcast_fn) -> bool:
     return delivery_ok
 
 
+def activate_tuition_remind_later(user_id, expected_due_iso: Optional[str] = None) -> dict:
+    """Switch the student's current open semester-fee invoice to milestone reminders
+    (15, 7, 3, 2, and 1 day before the due date) until paid."""
+    cache = load_exam_cache(user_id=user_id)
+    t_state = cache.get("tuition_status", {})
+    if not t_state.get("has_open_payments"):
+        return {"status": "paid"}
+
+    invoice_key = t_state.get("invoice_key")
+    due_iso = t_state.get("due_date_iso")
+    if expected_due_iso and due_iso and expected_due_iso != due_iso:
+        return {"status": "outdated"}
+    if not due_iso and expected_due_iso:
+        try:
+            date.fromisoformat(expected_due_iso)
+            due_iso = expected_due_iso
+        except ValueError:
+            due_iso = None
+    if not due_iso or not invoice_key:
+        return {"status": "outdated"}
+
+    due_date = date.fromisoformat(due_iso)
+    today = berlin_now().date()
+    days_left = (due_date - today).days
+
+    already_sent = set(t_state.get("remind_later_sent") or [])
+    if t_state.get("remind_later_key") != invoice_key:
+        already_sent = set()
+    passed = {m for m in TUITION_REMIND_LATER_DAYS if m >= days_left}
+    updated_sent = sorted(already_sent | passed)
+
+    t_state["remind_later_key"] = invoice_key
+    t_state["remind_later_sent"] = updated_sent
+    t_state["due_date_iso"] = due_iso
+    cache["tuition_status"] = t_state
+    save_exam_cache(cache, user_id=user_id)
+
+    remaining = [m for m in TUITION_REMIND_LATER_DAYS if m not in updated_sent]
+    return {
+        "status": "scheduled",
+        "due_date": due_date,
+        "remaining_days": remaining,
+    }
+
+
 @_background_job
 async def check_tuition_reminders(session, bot, broadcast_fn, force: bool = False) -> bool:
     """Check tuition fee (Rückmeldung) status on StuMS and send proactive alerts if
@@ -791,10 +890,17 @@ async def check_tuition_reminders(session, bot, broadcast_fn, force: bool = Fals
     cache = load_exam_cache()
     t_state = cache.get("tuition_status", {})
     last_check_ts = t_state.get("last_check_ts", 0)
+    last_check_date = t_state.get("last_check_date")
 
-    # Check at most once a day unless forced
-    if not force and (time.time() - last_check_ts < TUITION_CHECK_SECONDS):
-        return True
+    # Check at most once per Berlin calendar day (waiting until 08:00 on a new day
+    # so checks do not drift past midnight or fire in the middle of the night).
+    if not force:
+        if last_check_date == today_str:
+            return True
+        if last_check_date is None and (time.time() - last_check_ts < TUITION_CHECK_SECONDS):
+            return True
+        if last_check_date is not None and now.hour < TUITION_DAILY_CHECK_HOUR:
+            return True
 
     try:
         t_data = await get_tuition_status(session)
@@ -802,58 +908,99 @@ async def check_tuition_reminders(session, bot, broadcast_fn, force: bool = Fals
         logging.debug("check_tuition_reminders: fetch failed (%s)", exc)
         return False
 
+    # Re-load after awaiting StuMS so a concurrent "Remind me later" button tap is preserved.
+    cache = load_exam_cache()
+    t_state = cache.get("tuition_status", {})
+    prev_t_state = copy.deepcopy(t_state)
+
     has_open = bool(t_data.get("has_open_payments", False))
     open_invoices = t_data.get("open_invoices", [])
     was_open = bool(t_state.get("has_open_payments", False))
     last_alert_date = t_state.get("last_alert_date")
 
     t_state["last_check_ts"] = int(time.time())
+    t_state["last_check_date"] = today_str
     t_state["has_open_payments"] = has_open
     delivery_failed = False
 
     # 1. Payment cleared notification
-    if was_open and not has_open:
-        cleared_text = (
-            "🎉 <b>SEMESTER FEE PAYMENT RECEIVED!</b>\n"
-            "━━━━━━━━━━━━━━━━━\n"
-            "✅ Your semester fee payment has been confirmed by Uni Oldenburg.\n"
-            "🎓 <b>Re-registration (Rückmeldung) is complete!</b>\n"
-            "━━━━━━━━━━━━━━━━━"
-        )
-        try:
-            result = await broadcast_fn(bot, cleared_text, parse_mode="HTML")
-            delivery_failed = not _delivery_succeeded(result)
-            if not delivery_failed:
-                logging.info("💶 Tuition fee cleared notification sent.")
-        except Exception as exc:
-            logging.error("Failed to send tuition clearance alert: %s", exc)
-            delivery_failed = True
+    if not has_open:
+        if was_open:
+            cleared_text = (
+                "🎉 <b>SEMESTER FEE PAYMENT RECEIVED!</b>\n"
+                "━━━━━━━━━━━━━━━━━\n"
+                "✅ Your semester fee payment has been confirmed by Uni Oldenburg.\n"
+                "🎓 <b>Re-registration (Rückmeldung) is complete!</b>\n"
+                "━━━━━━━━━━━━━━━━━"
+            )
+            try:
+                result = await broadcast_fn(bot, cleared_text, parse_mode="HTML")
+                delivery_failed = not _delivery_succeeded(result)
+                if not delivery_failed:
+                    logging.info("💶 Tuition fee cleared notification sent.")
+            except Exception as exc:
+                logging.error("Failed to send tuition clearance alert: %s", exc)
+                delivery_failed = True
+        if not delivery_failed:
+            t_state["invoice_key"] = None
+            t_state["due_date_iso"] = None
+            t_state["period"] = None
+            t_state["remind_later_key"] = None
+            t_state["remind_later_sent"] = []
 
     # 2. Open payment alert
-    elif has_open and open_invoices:
+    elif open_invoices:
         inv = open_invoices[0]
         due_str = inv.get("due_date", "").strip()
         period = inv.get("period", "Upcoming Semester")
         to_pay = inv.get("to_pay", "")
         purpose = inv.get("purpose", "Semesterbeitrag / Rückmeldung")
 
-        days_left = None
-        if due_str:
-            for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
-                try:
-                    due_date = datetime.strptime(due_str, fmt).date()
-                    days_left = (due_date - today).days
-                    break
-                except ValueError as ignored_error:
-                    logging.info("Ignored a failed best-effort step: %s: %s", type(ignored_error).__name__, ignored_error)
+        due_date = parse_tuition_due_date(due_str)
+        days_left = (due_date - today).days if due_date is not None else None
+        formatted_due = format_tuition_due_date(due_str, due_date)
+        invoice_key = _tuition_invoice_key(inv, due_date)
+
+        prev_invoice_key = t_state.get("invoice_key")
+        is_new_invoice = prev_invoice_key is not None and prev_invoice_key != invoice_key
+        if is_new_invoice:
+            t_state["remind_later_key"] = None
+            t_state["remind_later_sent"] = []
+
+        t_state["invoice_key"] = invoice_key
+        t_state["due_date_iso"] = due_date.isoformat() if due_date is not None else None
+        t_state["period"] = period
 
         from unibot.preferences import tuition_should_remind
+        mode = _tuition_mode()
         last_alert_dt = datetime.fromisoformat(last_alert_date).date() if last_alert_date else None
-        should_alert = tuition_should_remind(
-            _tuition_mode(), days_left,
-            (today - last_alert_dt).days if last_alert_dt else None,
-            first_time=not was_open,
+        days_since_last = (today - last_alert_dt).days if last_alert_dt else None
+        in_remind_later = (
+            t_state.get("remind_later_key") == invoice_key
+            and days_left is not None
         )
+        triggered_milestones: list[int] = []
+
+        if mode == "off":
+            should_alert = False
+        elif in_remind_later:
+            if days_since_last is not None and days_since_last < 1:
+                should_alert = False
+            elif days_left is not None and days_left >= 0:
+                sent_set = set(t_state.get("remind_later_sent") or [])
+                triggered_milestones = [
+                    m for m in TUITION_REMIND_LATER_DAYS
+                    if days_left <= m and m not in sent_set
+                ]
+                should_alert = bool(triggered_milestones)
+            else:
+                should_alert = False
+        else:
+            should_alert = tuition_should_remind(
+                mode, days_left,
+                days_since_last,
+                first_time=(not was_open) or is_new_invoice,
+            )
 
         if should_alert:
             days_badge = ""
@@ -872,16 +1019,32 @@ async def check_tuition_reminders(session, bot, broadcast_fn, force: bool = Fals
                 "━━━━━━━━━━━━━━━━━\n"
                 f"🎓 <b>Semester:</b> {html.escape(period)}\n"
                 f"💰 <b>Amount:</b> <b>{html.escape(to_pay)}</b>\n"
-                f"📅 <b>Due Date:</b> <b>{html.escape(due_str)}</b>{days_badge}\n"
+                f"📅 <b>Due Date:</b> <b>{html.escape(formatted_due)}</b>{days_badge}\n"
                 f"🔖 <b>Purpose:</b> {html.escape(purpose)}\n"
                 "━━━━━━━━━━━━━━━━━\n"
                 "ℹ️ <i>Please transfer the semester fee to complete your re-registration. Run /tuition to see payment details.</i>"
             )
+            reply_markup = None
+            if (
+                due_date is not None
+                and days_left is not None
+                and any(m < days_left for m in TUITION_REMIND_LATER_DAYS)
+            ):
+                reply_markup = InlineKeyboardMarkup([[
+                    InlineKeyboardButton(
+                        "⏰ Remind me later",
+                        callback_data=f"tuition_remind_later|{due_date.isoformat()}",
+                    )
+                ]])
             try:
-                result = await broadcast_fn(bot, alert_text, parse_mode="HTML")
+                result = await broadcast_fn(bot, alert_text, parse_mode="HTML", reply_markup=reply_markup)
                 delivery_failed = not _delivery_succeeded(result)
                 if not delivery_failed:
                     t_state["last_alert_date"] = today_str
+                    if triggered_milestones:
+                        t_state["remind_later_sent"] = sorted(
+                            set(t_state.get("remind_later_sent") or []) | set(triggered_milestones)
+                        )
                     logging.info("💶 Tuition due reminder sent for %s (%s).", period, to_pay)
             except Exception as exc:
                 logging.error("Failed to send tuition due alert: %s", exc)
@@ -890,8 +1053,9 @@ async def check_tuition_reminders(session, bot, broadcast_fn, force: bool = Fals
     if delivery_failed:
         # Keep the previous payment state and make the next watcher cycle
         # retry the alert instead of treating the transition as reported.
-        t_state["has_open_payments"] = was_open
+        t_state = prev_t_state
         t_state["last_check_ts"] = 0
+        t_state["last_check_date"] = None
     cache["tuition_status"] = t_state
     save_exam_cache(cache)
     return not delivery_failed

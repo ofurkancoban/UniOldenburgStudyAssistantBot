@@ -189,7 +189,7 @@ class ReauditRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertIs(used, session_b)
         self.assertEqual(seen, [session_a, session_b])
 
-    async def test_empty_calendar_has_free_day_study_reminders(self):
+    async def test_empty_calendar_has_free_day_reminders(self):
         fixed = datetime(2026, 11, 4, 9, 2, tzinfo=TZ_BERLIN)
         class Clock(datetime):
             @classmethod

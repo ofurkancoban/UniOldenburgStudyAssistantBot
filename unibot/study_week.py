@@ -33,7 +33,6 @@ from unibot.storage import (
     get_user_name,
     reset_calendar_token,
     set_study_buddy_enabled,
-    study_block_log,
     task_outcomes,
     user_for_calendar_token,
 )
@@ -190,16 +189,15 @@ def build_ics(entries: list[dict], user_id: int, now: Optional[datetime] = None)
             continue
         if e.get("kind") == "lunch":
             summary, kind = f"🥗 Lunch at {e['mensa']}", "lunch"
-            description, location = "Lunch break between the study blocks.", e["mensa"]
+            description, location = "Lunch break.", e["mensa"]
         else:
-            study_type = e.get("study_type") or {}
-            summary = f"📚 Study block: {study_type.get('label', 'Study')}"
-            kind = "study"
-            parts = [e.get("description") or "", study_type.get("hint") or ""]
+            summary = "🕒 Free time"
+            kind = "study"  # keeps the event UIDs already in students' calendars
+            parts = [e.get("description") or ""]
             if e.get("travel_minutes"):
                 parts.append(f"Starts after {e['travel_minutes']} min travel between the campuses.")
             description = " ".join(p for p in parts if p)
-            location = e.get("study_spot") or ""
+            location = ""
         lines += [
             "BEGIN:VEVENT",
             f"UID:{kind}-{e['start_dt']:%Y%m%dT%H%M}-{owner}@uniassistant",
@@ -252,7 +250,7 @@ async def calendar_for(user_id: int, today: Optional[date] = None) -> str:
         entries += await plan_entries(user_id, week_start)
         try:
             entries += await lecture_entries(user_id, week_start)
-        except Exception as e:  # the study blocks are still worth showing
+        except Exception as e:  # the free time is still worth showing
             logging.info("Lectures for the calendar feed unavailable: %s", type(e).__name__)
     entries += await exam_entries(user_id)
     keep = [e for e in entries if (e["day"] if e.get("all_day") else e["end_dt"].date()) >= today]
@@ -299,7 +297,7 @@ def feed_url(user_id: int) -> Optional[str]:
 def calendar_sync_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
     url = feed_url(user_id)
     lines = ["📅 <b>Calendar sync</b>", "",
-             "Your lectures (cancellations marked), exams you registered for, study blocks and lunch breaks for this "
+             "Your lectures (cancellations marked), exams you registered for, free time between classes and lunch breaks for this "
              "and the next week in your phone's calendar. <i>Keep the link private: anyone who has it sees your timetable.</i>",
              "", "📄 <b>One tap:</b> open the file below and add it to your calendar."]
     rows = [[InlineKeyboardButton("📄 Send calendar file (.ics)", callback_data="cal_sync|file")]]
@@ -338,7 +336,7 @@ async def handle_calendar_sync(update: Update, context: ContextTypes.DEFAULT_TYP
             return
         with io.BytesIO(body.encode("utf-8")) as buffer:
             await query.message.reply_document(document=buffer, filename="uniassistant.ics",
-                                               caption="📅 Open this file to add your study blocks to your calendar.")
+                                               caption="📅 Open this file to add your timetable to your calendar.")
         return
     if action == "reset":
         try:
@@ -359,17 +357,14 @@ async def handle_calendar_sync(update: Update, context: ContextTypes.DEFAULT_TYP
 # ── study buddy ───────────────────────────────────────────────────────────────
 def common_windows(mine: list[dict], theirs: list[dict], min_minutes: int = BUDDY_MIN_MINUTES) -> list[dict]:
     """Overlaps of two students' study windows (lunch breaks excluded) of at
-    least `min_minutes`: {"start_dt", "end_dt", "minutes", "spot"} where spot
-    is the study spot when both are on the same campus."""
+    least `min_minutes`: {"start_dt", "end_dt", "minutes"}."""
     out = []
     for a in (e for e in mine if e.get("kind") != "lunch"):
         for b in (e for e in theirs if e.get("kind") != "lunch"):
             start, end = max(a["start_dt"], b["start_dt"]), min(a["end_dt"], b["end_dt"])
             minutes = int((end - start).total_seconds() // 60)
             if minutes >= min_minutes:
-                same = a.get("campus") and a.get("campus") == b.get("campus")
-                out.append({"start_dt": start, "end_dt": end, "minutes": minutes,
-                            "spot": a.get("study_spot") if same else None})
+                out.append({"start_dt": start, "end_dt": end, "minutes": minutes})
     return sorted(out, key=lambda w: w["start_dt"])
 
 
@@ -442,10 +437,7 @@ def format_buddy_lines(matches: list[dict], limit: int = 3) -> list[str]:
         first = html.escape(str(m["name"]).split()[0])
         lines.append(f"👥 <b>Common free time with {first}</b> ({html.escape(', '.join(m['courses'][:2]))}):")
         for w in m["windows"][:limit]:
-            spot = f" · 📍 {html.escape(w['spot'])}" if w.get("spot") else ""
-            lines.append(f"   • {w['start_dt']:%a %H:%M}–{w['end_dt']:%H:%M} ({format_hours(w['minutes'])}){spot}")
-    if lines:
-        lines.append("<i>You could study together in the library.</i>")
+            lines.append(f"   • {w['start_dt']:%a %H:%M}–{w['end_dt']:%H:%M} ({format_hours(w['minutes'])})")
     return lines
 
 
@@ -546,30 +538,20 @@ async def weekly_report(user_id: int, now: Optional[datetime] = None) -> Optiona
 
 
 async def _weekly_report(user_id: int, now: Optional[datetime] = None) -> Optional[str]:
-    """The Sunday mini report: this week's free time between classes and
-    how much of it went into study blocks, the deadline streak and next
-    week's common free time with study buddies."""
+    """The Sunday mini report: this week's free time between classes, the
+    deadline streak and next week's common free time with study buddies."""
     now = now or datetime.now(TZ_BERLIN)
     monday = _week_start(now.date())
     windows = [e for e in await plan_entries(user_id, monday) if e.get("kind") != "lunch"]
     if not db.private_context_is_current(user_id):
         return None
     free = sum(w["duration_minutes"] for w in windows)
-    week_from = datetime.combine(monday, datetime.min.time(), tzinfo=TZ_BERLIN).timestamp()
-    blocks = study_block_log(user_id, week_from, now.timestamp())
-    used = sum(b.get("minutes") or 0 for b in blocks if b["status"] == "done")
 
     lines = [f"📊 <b>Weekly report</b> ({monday:%d.%m}–{monday + timedelta(days=6):%d.%m})", ""]
     if free:
-        share = min(100, round(100 * used / free))
-        lines.append(f"⏳ Free time between classes this week: <b>{format_hours(free)}</b>; "
-                     f"<b>{format_hours(used) if used else '0 min'}</b> of it went into planned study blocks "
-                     f"(efficiency: {share}%) {'🎯' if share >= 60 else '💪'}")
+        lines.append(f"⏳ Free time between classes this week: <b>{format_hours(free)}</b>")
     else:
-        lines.append("⏳ No free study windows this week.")
-    if blocks:
-        done = sum(b["status"] == "done" for b in blocks)
-        lines.append(f"📚 Study blocks: {done} of {len(blocks)} done")
+        lines.append("⏳ No free time between classes this week.")
 
     streak, missed = deadline_streak(task_outcomes(user_id), now)
     if missed:

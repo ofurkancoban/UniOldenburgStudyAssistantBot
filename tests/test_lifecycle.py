@@ -175,6 +175,40 @@ class InviteTests(unittest.TestCase):
         self.assertIn("private invitation", update.effective_message.reply_text.call_args.args[0])
 
 
+    def _redeem_via_gate(self, uid, code):
+        update = _update(uid, text=code)
+        update.effective_user.full_name = "Ada Lovelace"
+        update.effective_user.username = "ada"
+        update.effective_user.is_bot = False
+        bot = mock.MagicMock()
+        bot.send_message = mock.AsyncMock()
+        update.get_bot = mock.MagicMock(return_value=bot)
+        with mock.patch.object(auth, "_send_login_prompt", mock.AsyncMock()), \
+                mock.patch.object(auth, "ADMIN_USER_IDS", {9901}), \
+                mock.patch.object(auth, "PRIMARY_ADMIN_ID", 9901):
+            with self.assertRaises(ApplicationHandlerStop):
+                asyncio.run(auth._authorization_gate(update, None))
+        return bot
+
+    def test_admins_hear_of_a_new_student_by_name_with_a_block_button(self):
+        code = db.create_invite_token(created_by=1, label="Econ group", max_uses=2)
+        bot = self._redeem_via_gate(1781, code)
+        # other tests may leave promoted admins in the shared database
+        sent = [c.kwargs for c in bot.send_message.await_args_list if c.kwargs["chat_id"] == 9901]
+        self.assertEqual(len(sent), 1)
+        kwargs = sent[0]
+        self.assertIn("Ada Lovelace", kwargs["text"])
+        self.assertIn("@ada", kwargs["text"])
+        self.assertIn("Econ group", kwargs["text"])
+        buttons = [b.callback_data for row in kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertIn("admin_block_user|1781", buttons)
+        # a code that reaches the gate for an account that already has access
+        # (two messages racing) is no new student
+        with mock.patch.object(auth, "is_user_allowed", lambda uid: False):
+            bot = self._redeem_via_gate(1781, code)
+        bot.send_message.assert_not_awaited()
+
+
 class LifecycleTests(unittest.TestCase):
     def setUp(self):
         auth._renewal_failures.clear()

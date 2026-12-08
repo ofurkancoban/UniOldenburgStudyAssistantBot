@@ -394,7 +394,7 @@ class MorningSummaryTests(unittest.TestCase):
             events, today_events, available = asyncio.run(self.morning._fetch_today_events(object(), date(2026, 11, 4)))
         self.assertEqual((events, today_events), ([], []))
         self.assertFalse(available)
-        self.assertEqual(self.morning._format_study_windows_section(events, date(2026, 11, 4)).count("Study"), 1)
+        self.assertEqual(self.morning._format_study_windows_section(events, date(2026, 11, 4)).count("Free Time"), 1)
 
     def test_tasks_are_sorted(self):
         tz = self.morning.TZ_BERLIN
@@ -452,7 +452,6 @@ class WatcherCycleTests(unittest.TestCase):
             "PRIMARY_ADMIN_ID": 1,
             "login_studip": job("login", result=object()),
             "run_morning_summary_schedule": job("morning"),
-            "get_pref": lambda uid, key: False,
             "check_calendar_reminders": job("calendar"),
             # one ACTIVE, signed-in student, whatever other tests left in the database
             "_get_active_user_ids": lambda: [1],

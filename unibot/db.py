@@ -714,6 +714,11 @@ def create_invite_token(created_by: int, label: Optional[str] = None, expires_da
     return code
 
 
+# The reply when a code is sent by an account that already has access: no new
+# student joined, so the administrators are not told about it.
+INVITE_ALREADY_ACTIVE = "You already have access."
+
+
 def redeem_invite_token(code: str, telegram_id: int, full_name: Optional[str] = None, username: Optional[str] = None) -> tuple[bool, str]:
     clean_code = normalize_invite_code(code)
     now = time.time()
@@ -733,7 +738,7 @@ def redeem_invite_token(code: str, telegram_id: int, full_name: Optional[str] = 
             # an invite code never lifts a block set by an administrator
             return False, "This account was blocked by an administrator."
         if existing:
-            return True, "You already have access."  # no quota used
+            return True, INVITE_ALREADY_ACTIVE  # no quota used
 
         uses = row[6] + 1
         conn.execute(

@@ -1,6 +1,6 @@
 """A student's day around the study windows: which campus a room is on, the
-travel time between campuses, where the lunch break goes and what kind of
-work fits a window of a given length.
+travel time between campuses and where the lunch break goes. The bot only
+shows the free time; it never says what to study in it.
 
 Pure functions on the window dicts that schedule.find_study_windows_for_day
 and study_plan.find_free_study_windows build; no I/O here.
@@ -23,7 +23,6 @@ _BUILDING_RE = re.compile(r"^\s*([AVW])\s?(\d{1,2})\b", re.IGNORECASE)
 CAMPUS_INFO: dict[str, dict[str, Any]] = {
     HAARENTOR: {
         "name": "Campus Haarentor",
-        "study_spot": "BIS library, 2nd floor quiet room",
         "mensa": "Mensa Uhlhornsweg",
         # the Stud.IP mensa widget's sub path for this mensa's menu
         "menu_path": "2/",
@@ -32,7 +31,6 @@ CAMPUS_INFO: dict[str, dict[str, Any]] = {
     },
     WECHLOY: {
         "name": "Campus Wechloy",
-        "study_spot": "BIS Wechloy branch library or the W3 tables",
         "mensa": "Mensa Wechloy",
         "menu_path": None,  # not offered by the Stud.IP widget
         "menu_loc_id": "3",
@@ -64,32 +62,12 @@ LUNCH_MINUTES = 45
 # A study piece left over after carving out lunch or travel is dropped below this.
 MIN_STUDY_PIECE_MINUTES = 30
 
-# ── kind of work by window length ─────────────────────────────────────────────
-DEEP_WORK_MINUTES = 90
-FOCUS_MINUTES = 60
-STUDY_TYPES = {
-    "micro": ("⚡", "Short block",
-              "Ideal for flashcards, reading this week's announcements or skimming slides."),
-    "focus": ("🎯", "Focused review",
-              "Good for working through one lecture or a part of a problem set."),
-    "deep": ("🧠", "Deep work",
-             "Reserved for problem sets, coding and deep focus."),
-}
-
-
 def campus_of(location: Optional[str]) -> Optional[str]:
     """HAARENTOR, WECHLOY or None (online, unknown room, no room)."""
     m = _BUILDING_RE.match(location or "")
     if not m:
         return None
     return WECHLOY if m.group(1).upper() == "W" else HAARENTOR
-
-
-def study_type(minutes: int) -> dict:
-    """{"key", "emoji", "label", "hint"} for a window of this many minutes."""
-    key = "deep" if minutes >= DEEP_WORK_MINUTES else "focus" if minutes >= FOCUS_MINUTES else "micro"
-    emoji, label, hint = STUDY_TYPES[key]
-    return {"key": key, "emoji": emoji, "label": label, "hint": hint}
 
 
 def _minutes(a: datetime, b: datetime) -> int:
@@ -207,11 +185,11 @@ def plan_day(day_events: list, windows: list[dict], day: date,
     """Refine one day's study windows: travel time between campuses comes off
     the start, a 45-minute lunch break is placed between 11:30 and 14:00 (in
     free time outside the windows when there is any, else cut out of a
-    window), and each window gets its campus, a study spot and a work type.
+    window), and each window gets its campus.
 
     `day_events` are the day's classes (not cancelled, with start_dt/end_dt).
     `anchor` is the student's home campus, used where the classes don't say
-    which campus they are on (None: Haarentor for the mensa, no study spot).
+    which campus they are on (None: Haarentor for the mensa).
     Returns {"windows": [...], "lunch": {...} or None}; windows stay sorted."""
     refined = []
     for w in windows:
@@ -261,21 +239,19 @@ def plan_day(day_events: list, windows: list[dict], day: date,
                 pieces = []
                 if _minutes(target["start_dt"], start) >= MIN_STUDY_PIECE_MINUTES:
                     pieces.append({**target, "end_dt": start, "duration_minutes": _minutes(target["start_dt"], start),
-                                   "before": "lunch", "description": f"{target.get('description') or 'study window'}, before lunch"})
+                                   "before": "lunch", "description": f"{target.get('description') or 'free time'}, before lunch"})
                 if _minutes(end, target["end_dt"]) >= MIN_STUDY_PIECE_MINUTES:
                     # the travel note stays with the first study piece of the window
                     travel_keys = ("travel_minutes", "travel_mode", "travel_reason", "travel_from", "travel_to") if pieces else ()
                     after = {k: v for k, v in target.items() if k not in travel_keys}
                     pieces.append({**after, "start_dt": end, "duration_minutes": _minutes(end, target["end_dt"]),
-                                   "after": "lunch", "description": f"{target.get('description') or 'study window'}, after lunch"})
+                                   "after": "lunch", "description": f"{target.get('description') or 'free time'}, after lunch"})
                 index = refined.index(target)
                 refined[index:index + 1] = pieces
 
     for w in refined:
         campus = _window_campus(w) or anchor
         w["campus"] = campus
-        w["study_spot"] = CAMPUS_INFO[campus]["study_spot"] if campus else None
-        w["study_type"] = study_type(w["duration_minutes"])
     refined.sort(key=lambda w: w["start_dt"])
     return {"windows": refined, "lunch": lunch}
 

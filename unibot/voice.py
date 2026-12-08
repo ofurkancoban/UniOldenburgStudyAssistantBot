@@ -40,7 +40,7 @@ from unibot.storage import (
 )
 from unibot import db
 from unibot.formatting import _short_id, clean_course_title
-from unibot.telegram_ui import user_data, _download_telegram_file, get_main_keyboard, nav_names
+from unibot.telegram_ui import MAX_TELEGRAM_IMAGE_BYTES, user_data, _download_telegram_file, get_main_keyboard, nav_names
 from unibot.auth import get_user_session, is_user_admin, is_user_allowed, login_studip, personal_session
 from unibot.studip_api import BASE_URL, _normalize_url, list_courses, list_files
 from unibot.ai import _call_openrouter, _extract_json_object, personal_ai_allowed
@@ -517,7 +517,25 @@ async def handle_photo_message(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     step = context.user_data.get("pending_step")
-    file_id = update.message.photo[-1].file_id
+    message = update.message
+    document = message.document
+    logging.info("Photo received from %s (pending step: %s, as file: %s)", user_id, step, document is not None)
+    if message.photo:
+        file_id = message.photo[-1].file_id
+    elif document is not None and (document.mime_type or "").startswith("image/"):
+        # Sent "as a file" (uncompressed): Telegram delivers it as a document,
+        # which no photo filter matches, so it used to get no answer at all.
+        if document.file_size and document.file_size > MAX_TELEGRAM_IMAGE_BYTES:
+            await message.reply_text(
+                f"⚠️ That image file is larger than {MAX_TELEGRAM_IMAGE_BYTES // (1024 * 1024)} MB. "
+                "Send it as a normal photo (compressed) instead."
+            )
+            return
+        file_id = document.file_id
+    else:
+        if step in ("wardrobe_add_item", "wardrobe_set_reference"):
+            await message.reply_text("📸 That file isn't an image. Send a photo, or /status to cancel.")
+        return
 
     if step == "wardrobe_add_item":
         if not get_ai_personal_enabled(user_id):

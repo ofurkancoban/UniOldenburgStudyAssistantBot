@@ -45,7 +45,6 @@ from unibot.auth import (
 )
 from unibot.config import PRIMARY_ADMIN_ID
 from unibot.formatting import (
-    _course_abbrev,
     _short_id,
     clean_for_html,
     clean_html_text,
@@ -1761,53 +1760,6 @@ async def check_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user and not is_user_allowed(update.effective_user.id):
         return
     await _run_check_now(update, context)
-
-
-def render_weekly_study_plan_message(plan: dict, gaps: list, exams: list, rows: list) -> str:
-    """Final HTML Telegram message: workload vs. free time, the
-    behind-schedule summary, then the concrete sessions grouped by day
-    (or, when there is nothing to schedule, a plain listing of the free
-    slots), then upcoming exams."""
-    from unibot.study_plan import render_behind_lines, render_workload_lines
-    sessions = plan["sessions"]
-    lines = ["📘 <b>Your Study Plan for Next Week</b>", "━━━━━━━━━━━━━━━━━━"]
-    lines += render_workload_lines(plan["stats"])
-    lines.append("")
-    lines += render_behind_lines(rows)
-    lines.append("━━━━━━━━━━━━━━━━━━")
-
-    if sessions:
-        current_day = None
-        for i, s in enumerate(sessions, 1):
-            if s["day"] != current_day:
-                if current_day is not None:
-                    lines.append("")
-                current_day = s["day"]
-                lines.append(f"<b>{s['day']} {datetime.fromisoformat(s['date']):%d.%m}</b>")
-            lines.append(f"{i}. 🕑 {s['start']}–{s['end']}")
-            last_unit = None
-            for p in s["pieces"]:
-                part = f" ({p['part']})" if p.get("part") else ""
-                if (p["cid"], p["unit"]) != last_unit:
-                    unit = p["unit_label"] if len(p["unit_label"]) <= 45 else p["unit_label"][:44] + "…"
-                    lines.append(f"   <b>{_course_abbrev(p['course'])}</b> {html.escape(unit, quote=False)} <i>({p['reason']})</i>")
-                    last_unit = (p["cid"], p["unit"])
-                total = p.get("task_minutes", p["minutes"])
-                amount = f"{p['minutes']} of {total} min" if p["minutes"] < total else f"{p['minutes']} min"
-                lines.append(f"     • {html.escape(p['title'], quote=False)}{part}: {amount}")
-        lines.append("━━━━━━━━━━━━━━━━━━")
-        lines.append("Tap a session's button when you've done it: its minutes count towards your progress. /progress shows the full overview.")
-    else:
-        lines.append("(no lecture material to schedule yet, here are your free windows)")
-        for g in gaps:
-            context = "fully free day" if g["after"] == g["before"] == "no classes that day" else f"between {html.escape(g['after'])} and {html.escape(g['before'])}"
-            lines.append(f"{g['start_dt']:%A} {g['start_dt']:%H:%M}–{g['end_dt']:%H:%M} ({context})")
-        lines.append("━━━━━━━━━━━━━━━━━━")
-
-    for e in exams[:3]:
-        lines.append(f"⏳ Exam in {e['days_until']} day(s): {html.escape(e['title'])} ({e.get('date')})")
-
-    return "\n".join(lines)
 
 
 async def handle_voice_message(update: Update, context: ContextTypes.DEFAULT_TYPE):

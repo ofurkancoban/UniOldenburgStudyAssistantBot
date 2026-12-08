@@ -168,38 +168,6 @@ class TaskReminderRetryTests(unittest.TestCase):
         self.assertEqual(self._run(Forbidden("bot was blocked by the user")), [])
 
 
-class WeeklyPlanCatchUpTests(unittest.TestCase):
-    def _runs(self, moment, last_done=None):
-        from unibot import watcher
-        from studip_utils import TZ_BERLIN
-        calls = []
-
-        async def once(key, period, *args):
-            calls.append((key, period))
-
-        with mock.patch.object(watcher, "_get_active_user_ids", lambda: [UID]), \
-                mock.patch.object(watcher, "get_pref", lambda uid, key: True), \
-                mock.patch.object(watcher, "run_morning_summary_schedule", mock.AsyncMock()), \
-                mock.patch.object(watcher, "run_canary_if_due", mock.AsyncMock()), \
-                mock.patch.object(watcher, "ensure_uni_proxy", mock.AsyncMock()), \
-                mock.patch.object(watcher, "GWDG_API_KEY", ""), \
-                mock.patch.object(watcher, "_run_once_per_period", once):
-            asyncio.run(watcher._run_scheduled_jobs(None, None, moment.replace(tzinfo=TZ_BERLIN)))
-        return [c for c in calls if c[0] == "last_weekly_study_plan"]
-
-    def test_sunday_evening_and_monday_morning_share_the_period(self):
-        from datetime import datetime
-        sunday = self._runs(datetime(2026, 11, 8, 19, 0))   # a Sunday
-        monday = self._runs(datetime(2026, 11, 9, 8, 0))    # the Monday after
-        self.assertEqual(len(sunday), 1)
-        self.assertEqual(sunday, monday)  # same period key: no second plan once Sunday's went out
-
-    def test_other_times_do_not_run(self):
-        from datetime import datetime
-        self.assertEqual(self._runs(datetime(2026, 11, 9, 13, 0)), [])
-        self.assertEqual(self._runs(datetime(2026, 11, 8, 10, 0)), [])
-
-
 class BlockedStudentAlertTests(unittest.TestCase):
     def test_a_blocked_account_is_not_an_audience(self):
         from unibot import db, telegram_ui
@@ -536,33 +504,6 @@ def _html_problems(part: str, limit: int) -> list[str]:
 class LargeAccountMessageTests(unittest.TestCase):
     """A student with far more courses than any real one (production has at most
     22, titles up to 92 characters): every message part must be valid and fit."""
-
-    def _plan(self, n):
-        names = {f"c{i}": f"Course {i}: R&D <Advanced> Topics in Economics & Statistics, Part {i} " + "x" * 40 for i in range(n)}
-        sessions = []
-        for i in range(n):
-            sessions.append({"day": ["Mon", "Tue", "Wed", "Thu", "Fri"][i % 5], "date": f"2026-11-{9 + i % 5:02d}",
-                             "start": "09:00", "end": "10:30", "pieces": [
-                                 {"cid": f"c{i}", "unit": f"u{i}", "course": names[f"c{i}"], "unit_label": "Lecture " + "L&M " * 20,
-                                  "reason": "behind", "title": "Read slides <chapter> & exercises", "minutes": 45,
-                                  "task_minutes": 90, "part": "1/2"}]})
-        stats = {"needed": {c: 120 for c in names}, "scheduled": {c: 45 for c in names}, "names": names,
-                 "free_minutes": 900, "missed_prep": []}
-        rows = [{"name": names[c], "backlog": [1, 2, 3], "backlog_minutes": 180} for c in names]
-        return {"sessions": sessions, "stats": stats}, rows
-
-    def test_weekly_plan_for_60_courses_splits_into_valid_parts(self):
-        from unibot.monitoring import render_weekly_study_plan_message
-        plan, rows = self._plan(60)
-        text = render_weekly_study_plan_message(plan, [], [], rows)
-        self.assertGreater(len(text), 8000)  # really needs several messages
-        parts = formatting.split_html(text, 3800)
-        self.assertGreater(len(parts), 2)
-        for i, part in enumerate(parts):
-            self.assertEqual(_html_problems(part, 4096), [], f"part {i}")
-        import re
-        strip = lambda t: re.sub(r"<[^>]*>|\s+", "", t)  # noqa: E731
-        self.assertEqual(strip("".join(parts)), strip(text))  # nothing lost or doubled
 
     def test_full_message_view_of_a_huge_inbox_message(self):
         body = ("Dear students, R&D <meeting> & lab: please read & reply. " * 400)

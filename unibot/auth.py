@@ -45,6 +45,7 @@ from unibot.config import (
     TELEGRAM_TOKEN,
 )
 from unibot.db import (
+    INVITE_ALREADY_ACTIVE,
     is_user_admin_db,
     is_user_allowed_db,
     redeem_invite_token,
@@ -417,6 +418,8 @@ async def _authorization_gate(update: Update, context: ContextTypes.DEFAULT_TYPE
                 )
                 await update.effective_message.reply_text(welcome_text, parse_mode="HTML")
                 await _send_login_prompt(update.effective_message, user.id)
+                if msg != INVITE_ALREADY_ACTIVE:
+                    await _notify_admins_new_user(update.get_bot(), user, code)
                 raise ApplicationHandlerStop
             else:
                 await update.effective_message.reply_text(
@@ -535,6 +538,56 @@ def _record_invite_failure(user_id: int) -> None:
             _invite_fail_closed.add(user_id)
         if len(failures[str(user_id)]) == INVITE_MAX_FAILURES:
             logging.warning("Invite code guessing capped for a Telegram account for %ss", INVITE_FAILURE_WINDOW)
+
+
+def _admin_recipients() -> list[int]:
+    """Every administrator who can act on a notice: the ones set in the
+    environment, the primary admin and those promoted in the bot."""
+    ids = sorted(ADMIN_USER_IDS or set())
+    if PRIMARY_ADMIN_ID is not None:
+        ids.append(PRIMARY_ADMIN_ID)
+    try:
+        ids += [u["telegram_id"] for u in db.get_all_users() if u.get("role") == "admin" and u.get("is_active")]
+    except Exception:
+        logging.debug("Admin list unreadable for a notice", exc_info=True)
+    return [uid for i, uid in enumerate(ids) if uid not in ids[:i]]
+
+
+async def _notify_admins_new_user(bot, user, code: str) -> None:
+    """Tell the administrators a new student joined, by name, with a button
+    to block the account at once. Best effort: a failed send never stops the
+    student's welcome."""
+    name = html.escape(user.full_name or "Unknown")
+    handle = f" (@{html.escape(user.username)})" if user.username else ""
+    label = ""
+    try:
+        clean = db.normalize_invite_code(code)
+        token = next((t for t in db.list_invite_tokens() if t["code"] == clean), None)
+        if token and token.get("label"):
+            label = f"\n🏷 <b>Invite label:</b> {html.escape(token['label'])}"
+        code_line = f"\n🎫 <b>Invite code:</b> <code>{html.escape(clean)}</code>"
+    except Exception:
+        logging.debug("Invite details unreadable for the new user notice", exc_info=True)
+        code_line = ""
+    text = (
+        "🆕 <b>New student joined</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"👤 <b>Name:</b> {name}{handle}\n"
+        f"🆔 <b>Telegram ID:</b> <code>{user.id}</code>"
+        f"{code_line}{label}"
+    )
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🚫 Block Account", callback_data=f"admin_block_user|{user.id}")],
+        [InlineKeyboardButton("👤 View Profile", callback_data=f"admin_user_detail|{user.id}")],
+    ])
+    for admin_id in _admin_recipients():
+        if admin_id == user.id:
+            continue
+        try:
+            await bot.send_message(chat_id=admin_id, text=text, parse_mode="HTML", reply_markup=keyboard)
+        except TelegramError as ignored_error:
+            logging.info("New user notice not delivered to an admin: %s: %s",
+                         type(ignored_error).__name__, ignored_error)
 
 
 def _redeem_invite_with_limit(code: str, user_id: int, full_name=None, username=None):

@@ -328,6 +328,34 @@ class PhotoReplyTests(unittest.TestCase):
         self.assertIn("My Wardrobe", self._send(admin=True))
         self.assertNotIn("Wardrobe", self._send(admin=False))
 
+    def _send_file(self, mime, step, size=1000):
+        message = mock.MagicMock()
+        message.photo = ()
+        message.document = types.SimpleNamespace(file_id="d1", mime_type=mime, file_size=size)
+        message.reply_text = mock.AsyncMock()
+        message.reply_text.return_value.edit_text = mock.AsyncMock()
+        update = types.SimpleNamespace(effective_user=types.SimpleNamespace(id=UID), message=message)
+        context = types.SimpleNamespace(user_data={"pending_step": step})
+        with mock.patch.object(voice, "is_user_allowed", return_value=True), \
+                mock.patch.object(voice, "is_user_admin", return_value=True), \
+                mock.patch.object(voice, "set_wardrobe_reference_photo") as set_reference:
+            run_handler(voice.handle_photo_message, update, context)
+        return message, set_reference
+
+    def test_an_image_sent_as_a_file_is_used_like_a_photo(self):
+        message, set_reference = self._send_file("image/jpeg", "wardrobe_set_reference")
+        set_reference.assert_called_once_with(UID, "d1")
+        self.assertIn("Reference photo updated", message.reply_text.await_args.args[0])
+
+    def test_a_file_that_is_not_an_image_gets_an_answer_in_the_wardrobe_step(self):
+        message, set_reference = self._send_file("application/pdf", "wardrobe_add_item")
+        set_reference.assert_not_called()
+        self.assertIn("isn't an image", message.reply_text.await_args.args[0])
+
+    def test_a_too_large_image_file_is_refused_with_a_reason(self):
+        message, _ = self._send_file("image/png", "wardrobe_add_item", size=50 * 1024 * 1024)
+        self.assertIn("larger than", message.reply_text.await_args.args[0])
+
 
 if __name__ == "__main__":
     unittest.main()

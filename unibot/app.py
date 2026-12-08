@@ -172,17 +172,14 @@ from unibot.exams import (
     handle_stums_doc_download,
     handle_stums_documents_menu,
     handle_transcript_summary,
+    handle_tuition_remind_later,
     handle_tuition_status,
     tuition_command,
 )
 from unibot.study_plan import (
-    handle_study_block_feedback,
-    handle_study_plan_toggle,
     handle_study_progress_menu,
     handle_study_track_menu,
-    handle_toggle_weekly_study_plan,
     progress_command,
-    study_plan_command,
     track_courses_command,
 )
 from unibot.tasks import (
@@ -330,7 +327,6 @@ def register_handlers(app) -> None:
     app.add_handler(CommandHandler("check", check_command))
     app.add_handler(CommandHandler("exams", exams_command))
     app.add_handler(CommandHandler("exam", exams_command))
-    app.add_handler(CommandHandler("studyplan", study_plan_command))
     app.add_handler(CommandHandler("progress", progress_command))
     app.add_handler(CommandHandler("trackcourses", track_courses_command))
     app.add_handler(CommandHandler("fastenroll", fastenroll_command))
@@ -363,6 +359,7 @@ def register_handlers(app) -> None:
     app.add_handler(CallbackQueryHandler(handle_stums_documents_menu, pattern=r"^stums_docs_menu$"))
     app.add_handler(CallbackQueryHandler(handle_stums_doc_download, pattern=r"^stums_doc\|.*$"))
     app.add_handler(CallbackQueryHandler(handle_tuition_status, pattern=r"^tuition_status$"))
+    app.add_handler(CallbackQueryHandler(handle_tuition_remind_later, pattern=r"^tuition_remind_later(\|.*)?$"))
     app.add_handler(CallbackQueryHandler(handle_forward_wa_ask, pattern="^forward_wa$"))
     app.add_handler(CallbackQueryHandler(forward_to_whatsapp, pattern="^forward_wa_confirm$"))
     app.add_handler(CallbackQueryHandler(handle_forward_wa_cancel, pattern="^forward_wa_cancel$"))
@@ -434,11 +431,8 @@ def register_handlers(app) -> None:
     app.add_handler(CallbackQueryHandler(handle_foodpref_clear_confirm, pattern="^foodpref_clear_confirm$"))
     app.add_handler(CallbackQueryHandler(handle_foodpref_clear_cancel, pattern="^foodpref_clear_cancel$"))
     app.add_handler(CallbackQueryHandler(handle_toggle_wardrobe_feature, pattern="^toggle_wardrobe_feature$"))
-    app.add_handler(CallbackQueryHandler(handle_toggle_weekly_study_plan, pattern="^toggle_weekly_study_plan$"))
     app.add_handler(CallbackQueryHandler(handle_outfit_menu, pattern="^(outfit_menu|outfit_menu_toggle|outfit_menu_evening|outfit_menu_midday)$"))
     app.add_handler(CallbackQueryHandler(handle_status_group, pattern=r"^(status_group|status_group_toggle)\|.*$"))
-    app.add_handler(CallbackQueryHandler(handle_study_plan_toggle, pattern=r"^sp_plan\|[0-9a-f]{12}\|\d+$"))
-    app.add_handler(CallbackQueryHandler(handle_study_block_feedback, pattern=r"^sp_block\|.*$"))
     app.add_handler(CallbackQueryHandler(handle_calendar_sync, pattern=r"^cal_sync(\|.*)?$"))
     app.add_handler(CallbackQueryHandler(handle_study_buddy, pattern=r"^buddy(\|.*)?$"))
     app.add_handler(CallbackQueryHandler(handle_course_alerts, pattern=r"^calert(\|.*)?$"))
@@ -460,7 +454,8 @@ def register_handlers(app) -> None:
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_reply_buttons))
     app.add_handler(MessageHandler(filters.VOICE, handle_voice_message))
-    app.add_handler(MessageHandler(filters.PHOTO, handle_photo_message))
+    # An image sent "as a file" arrives as a document: the wardrobe takes it too.
+    app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL, handle_photo_message))
 
     app.add_error_handler(_handle_error)
 

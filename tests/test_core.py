@@ -155,8 +155,11 @@ class BotModuleTests(unittest.TestCase):
             mock_bot.send_message.assert_called_once()
             kwargs = mock_bot.send_message.call_args[1]
             self.assertEqual(kwargs["chat_id"], 999)
-            self.assertIn("STUDY TIME REMINDER", kwargs["text"])
-            self.assertIn("Morning focus session", kwargs["text"])
+            self.assertIn("FREE TIME REMINDER", kwargs["text"])
+            self.assertIn("Free morning", kwargs["text"])
+            # only when the student is free, never what or where to study
+            for suggestion in ("Study", "📍", "🎯", "Focused", "library"):
+                self.assertNotIn(suggestion, kwargs["text"])
             self.assertTrue(mock_save.called)
 
     def test_multi_user_admin_and_invites(self):

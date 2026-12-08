@@ -151,48 +151,33 @@ class OwnSessionTests(unittest.TestCase):
 
 
 class PerStudentSwitchTests(unittest.TestCase):
-    def test_weekly_plan_and_previous_semester_are_per_student(self):
-        preferences.set_pref(708, "weekly_study_plan", True)
+    def test_previous_semester_switches_are_per_student(self):
+        preferences.set_pref(708, "watch_previous_semester", True)
         preferences.set_pref(708, "scan_previous_semester", True)
-        self.assertTrue(preferences.get_pref(708, "weekly_study_plan"))
-        self.assertFalse(preferences.get_pref(709, "weekly_study_plan"))
+        self.assertTrue(preferences.get_pref(708, "watch_previous_semester"))
+        self.assertFalse(preferences.get_pref(709, "watch_previous_semester"))
         self.assertFalse(preferences.get_pref(709, "scan_previous_semester"))
 
     def test_the_old_global_switch_carries_over_to_the_primary_admin(self):
         db.get_user_scope(710).save_private(preferences.PREFS_KIND, {"diet": "vegan"})
         db.get_user_scope(711).save_private(preferences.PREFS_KIND, {"diet": "vegan"})
-        legacy = {"weekly_study_plan": lambda: True, "scan_previous_semester": lambda: True}
+        legacy = {"outfit": lambda: True, "scan_previous_semester": lambda: True}
         with mock.patch.object(preferences, "PRIMARY_ADMIN_ID", 710), \
                 mock.patch.dict(preferences._LEGACY_GLOBAL_SWITCHES, legacy):
-            self.assertTrue(preferences.get_pref(710, "weekly_study_plan"))
+            self.assertTrue(preferences.get_pref(710, "outfit"))
             self.assertTrue(preferences.get_pref(710, "scan_previous_semester"))
-            self.assertFalse(preferences.get_pref(711, "weekly_study_plan"))
+            self.assertFalse(preferences.get_pref(711, "outfit"))
         self.assertEqual(preferences.get_pref(710, "diet"), "vegan")  # the rest is kept
 
     def test_status_toggle_changes_only_the_tapping_student(self):
         from unibot import menus
-        update, query = _callback(712, "status_group_toggle|semester|study_plan")
+        update, query = _callback(712, "status_group_toggle|semester|watch_prev")
         with mock.patch.object(menus, "is_user_allowed", lambda uid: True), \
+                mock.patch.object(menus, "rebuild_watched_courses", lambda uid: None), \
                 mock.patch.object(menus, "_status_group_view", lambda group, uid: ("t", None)):
             run_handler(menus.handle_status_group, update, mock.MagicMock())
-        self.assertTrue(preferences.get_pref(712, "weekly_study_plan"))
-        self.assertFalse(preferences.get_pref(713, "weekly_study_plan"))
-
-    def test_the_weekly_plan_runs_only_for_students_who_turned_it_on(self):
-        from unibot import watcher
-        ran = []
-
-        async def once(key, period, label, start, job, bot, uids, session, delivery_period):
-            ran.append(list(uids))
-
-        sunday = datetime(2026, 11, 8, 19, 0, tzinfo=TZ_BERLIN)
-        with mock.patch.object(watcher, "_get_active_user_ids", lambda: [714, 715]), \
-                mock.patch.object(watcher, "_guarded", mock.AsyncMock()), \
-                mock.patch.object(watcher, "_run_once_per_period", once), \
-                mock.patch.object(watcher, "get_pref", lambda uid, key: uid == 715), \
-                mock.patch.object(watcher, "GWDG_API_KEY", ""):
-            asyncio.run(watcher._run_scheduled_jobs(mock.MagicMock(), None, sunday))
-        self.assertEqual(ran[0], [715])
+        self.assertTrue(preferences.get_pref(712, "watch_previous_semester"))
+        self.assertFalse(preferences.get_pref(713, "watch_previous_semester"))
 
     def test_wardrobe_switch_is_admin_only(self):
         from unibot import wardrobe

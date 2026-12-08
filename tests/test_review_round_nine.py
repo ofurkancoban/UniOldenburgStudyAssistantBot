@@ -74,6 +74,14 @@ class AdminCallbackTests(unittest.TestCase):
         self.assertIn("Student Profile: @stud9", query.edits[-1])
         self.assertIn("Blocked", query.edits[-1])
 
+    def test_block_from_the_new_student_notice_never_unblocks(self):
+        for expected in ("User blocked.", "User is already blocked."):
+            query = StrictQuery("admin_block_user|6101", 9001)
+            _run(system.handle_admin_callbacks, query)
+            self.assertEqual(db.get_user(6101)["is_active"], 0)
+            self.assertEqual(query.answers, [(expected, True)])
+            self.assertIn("Student Profile: @stud9", query.edits[-1])
+
     def test_role_and_revoke_redraw_detail(self):
         query = StrictQuery("admin_role_user|6101", 9001)
         _run(system.handle_admin_callbacks, query)

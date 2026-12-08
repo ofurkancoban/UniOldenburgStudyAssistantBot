@@ -37,7 +37,6 @@ from unibot import (  # noqa: E402
     privacy,
     settings_menu,
     storage,
-    study_plan,
     system,
     voice,
     wardrobe,
@@ -180,17 +179,6 @@ class MensaDietAndEmptyFilterTests(unittest.TestCase):
 
 
 class TaskDueParsingAndStatusCleanupTests(unittest.TestCase):
-    def test_due_tasks_handles_naive_and_invalid_timestamps(self):
-        uid = 9940
-        now = datetime(2026, 11, 10, 10, 0, tzinfo=TZ_BERLIN)
-        tasks = [
-            {"id": "1", "text": "Naive due", "due_time": "2026-11-11T12:00:00"},
-            {"id": "2", "text": "Bad due", "due_time": "invalid"},
-        ]
-        with mock.patch.object(study_plan, "user_tasks", lambda u: tasks):
-            res = study_plan._due_tasks(uid, now)
-        self.assertEqual([t["text"] for t in res], ["Naive due"])
-
     def test_handle_course_view_deletes_status_msg_and_handles_bad_due_time(self):
         uid = 9941
         status_msg = mock.MagicMock()

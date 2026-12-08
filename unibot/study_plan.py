@@ -1,4 +1,4 @@
-"""Course material index and search, workload estimation, weekly study plan and progress.
+"""Course material index and search, workload estimation, and study progress.
 
 Part of the unibot package (split out of the former single-file studip_bot.py).
 """
@@ -12,7 +12,6 @@ import io
 import logging
 import os
 import re
-import secrets
 import time
 from datetime import datetime, timedelta
 from typing import Optional
@@ -23,11 +22,9 @@ import struct
 from datetime import time as _dtime
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
-from telegram.error import TelegramError
 
-from exam_reminder import get_registered_exam_schedule
 from fast_enroll import get_course_type_map, get_open_courses, get_semester_options
-from studip_utils import TZ_BERLIN, format_hours
+from studip_utils import TZ_BERLIN
 
 from unibot import db
 from unibot.config import (
@@ -38,27 +35,22 @@ from unibot.config import (
 )
 from unibot import state
 from unibot.study_day import plan_day
-from unibot.preferences import campus_anchor, get_pref, set_pref
+from unibot.preferences import campus_anchor, get_pref
 from unibot.storage import (
     get_ai_personal_enabled,
     load_student_progress,
     save_student_progress,
     link_cache,
-    user_tasks,
-    record_study_block,
-    study_block_log,
     load_study_plan_cache,
     save_study_plan_cache,
     shared_http,
     single_flight,
     student_courses,
-    task_due,
 )
-from unibot.formatting import _course_abbrev, _hours, _progress_bar, _short_id, clean_course_title
+from unibot.formatting import _hours, _progress_bar, _short_id, clean_course_title
 from unibot.telegram_ui import (
     _reply_or_edit,
     _show_typing,
-    _split_message,
     _start_loading_animation,
     _stop_loading_animation,
 )
@@ -84,26 +76,11 @@ from unibot.ai import (
 )
 from unibot.documents import extract_text_from_file, extract_text_from_file_async, summarize_lecture_file
 from unibot.schedule import (
-    STUDY_PLAN_EXAM_WINDOW_DAYS,
-    STUDY_PLAN_SHORT_SESSION_MINUTES,
-    find_study_windows_for_day,
     get_calendar_events,
-    schedule_study_sessions,
     user_travel,
 )
-from unibot.monitoring import render_weekly_study_plan_message, watched_courses
+from unibot.monitoring import watched_courses
 from unibot.exams import STUDY_PLAN_MAX_FILE_MB, STUDY_PLAN_SUPPORTED_EXTENSIONS
-
-
-async def handle_toggle_weekly_study_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Stateless flip toggle, same template as handle_toggle_wardrobe_feature."""
-    query = update.callback_query
-    await query.answer()
-    uid = query.from_user.id
-    new_state = set_pref(uid, "weekly_study_plan", not get_pref(uid, "weekly_study_plan"))
-    await query.edit_message_text(
-        f"📘 Weekly Study Plan is now {'✅ On' if new_state else '🔲 Off'}.\nRun /status to see the full menu again."
-    )
 
 
 # A piece of a window split by the lunch break is still scheduled from this length.
@@ -1367,21 +1344,6 @@ def compute_course_progress(course_files: dict, held: dict, progress: dict, name
     return rows
 
 
-def _split_gaps_into_blocks(gaps: list) -> list:
-    blocks = []
-    per_day: dict = {}
-    for g in gaps:
-        t = g["start_dt"]
-        while (g["end_dt"] - t).total_seconds() / 60 >= STUDY_SESSION_MIN_BLOCK_MINUTES:
-            if per_day.get(g["date_key"], 0) >= STUDY_PLAN_MAX_BLOCKS_PER_DAY:
-                break
-            end = min(t + timedelta(minutes=STUDY_SESSION_BLOCK_MINUTES), g["end_dt"])
-            blocks.append((t, end))
-            per_day[g["date_key"]] = per_day.get(g["date_key"], 0) + 1
-            t = end
-    return blocks
-
-
 def find_free_study_windows(events: list, week_start, user_id: Optional[int] = None) -> list:
     """Free windows of at least STUDY_GAP_MIN_MINUTES within each weekday's
     STUDY_DAY_START_HOUR-STUDY_DAY_END_HOUR study day, in the same dict
@@ -1435,172 +1397,9 @@ def find_free_study_windows(events: list, week_start, user_id: Optional[int] = N
     return windows
 
 
-async def gather_weekly_study_inputs(session, user_id: Optional[int] = None) -> dict:
-    """Collect this run's inputs: next week's free study windows, the
-    student's own upcoming registered exams (closest first, next 3 weeks;
-    the same get_registered_exam_schedule source _upcoming_exams uses, not
-    the full-curriculum list), and per-course progress rows (ordered
-    lecture units vs. lectures already held vs. units already studied)."""
-    from unibot.voice import _best_title_match
-    today = datetime.now(TZ_BERLIN).date()
-    next_monday = today + timedelta(days=7 - today.weekday())
-    events = await get_calendar_events(session, next_monday, user_id=user_id)
-    gaps = find_free_study_windows(events, next_monday, user_id=user_id)
-
-    # An unavailable exam schedule is not an empty exam schedule. Continuing
-    # would build and persist a misleading plan that ignores the student's
-    # registered exams, so let the caller report/retry this run instead.
-    raw_exams = await get_registered_exam_schedule(session)
-
-    course_files = await collect_course_topics(session, user_id=user_id)
-    courses_dict = (student_courses(user_id) if user_id else state.courses_map)
-    course_candidates = [(name, cid) for cid, name in courses_dict.items()]
-    exams = []
-    for exam in raw_exams:
-        date_str = exam.get("date")
-        if not date_str:
-            continue
-        try:
-            exam_date = datetime.fromisoformat(date_str).date()
-        except ValueError:
-            continue
-        days_until = (exam_date - today).days
-        if not (0 <= days_until <= STUDY_PLAN_EXAM_WINDOW_DAYS):
-            continue
-        matched_cid = _best_title_match(exam["title"], course_candidates, min_score=0.6)
-        exams.append({**exam, "days_until": days_until, "matched_cid": matched_cid})
-    exams.sort(key=lambda e: e["days_until"])
-
-    progress = load_study_progress(user_id=user_id)
-    held = await _get_lectures_held(session, progress, refresh=True, user_id=user_id)
-    tracked = progress.get("tracked")
-    if tracked is None:
-        tracked = _auto_tracked_cids(progress, user_id=user_id)
-    workload = await collect_course_workload(session, [cid for cid in tracked if cid in courses_dict])
-    rows = compute_course_progress(course_files, held, progress, dict(courses_dict), workload)
-    return {"gaps": gaps, "exams": exams, "rows": rows, "week_start": next_monday}
-
-
-def render_behind_lines(rows: list) -> list:
-    behind = [r for r in rows if r["backlog"]]
-    if not behind:
-        return ["✅ <b>You're caught up</b> with every lecture held so far."]
-    lines = ["⚠️ <b>Behind on:</b>"]
-    for r in behind:
-        n = len(r["backlog"])
-        lines.append(f"• {html.escape(r['name'], quote=False)}: {n} lecture{'s' if n != 1 else ''}, ~{_hours(r['backlog_minutes'])} of work")
-    return lines
-
-
-def render_workload_lines(stats: dict) -> list:
-    """Needed vs. free time for the week, per course, plus what doesn't fit."""
-    needed_total = sum(stats["needed"].values())
-    lines = [f"📊 <b>Workload:</b> {_hours(needed_total)} needed · {_hours(stats['free_minutes'])} free study time"]
-    for cid, minutes in sorted(stats["needed"].items(), key=lambda kv: -kv[1]):
-        scheduled = stats["scheduled"].get(cid, 0)
-        short = minutes - scheduled
-        tail = f" (⚠️ {_hours(short)} doesn't fit)" if short >= 15 else ""
-        name = stats["names"].get(cid, cid)
-        lines.append(f"• {html.escape(name, quote=False)} ({_course_abbrev(name)}): {_hours(minutes)}{tail}")
-    for course, due in stats["missed_prep"]:
-        lines.append(f"⚠️ Not enough free time to fully prepare {html.escape(course, quote=False)} before class on {datetime.fromisoformat(due):%a %d.%m}")
-    return lines
-
-
-def build_study_plan_keyboard(plan: list, done_sessions: list, plan_id: str) -> InlineKeyboardMarkup:
-    keyboard = []
-    done = set(done_sessions)
-    for i, s in enumerate(plan):
-        mark = "✅" if i in done else "⬜"
-        courses = list(dict.fromkeys(p["course"] for p in s["pieces"]))
-        course_label = courses[0] + (f" +{len(courses) - 1}" if len(courses) > 1 else "")
-        label = f"{mark} {i + 1}. {s['day'][:3]} {s['start']} {course_label}"
-        keyboard.append([InlineKeyboardButton(label[:60], callback_data=f"sp_plan|{plan_id}|{i}")])
-    keyboard.append([InlineKeyboardButton("📊 Progress", callback_data="sp_progress")])
-    return InlineKeyboardMarkup(keyboard)
-
-
-async def run_weekly_study_plan_job(bot, user_ids, session, status_msg=None, user_id: Optional[int] = None) -> Optional[str]:
-    """End-to-end weekly study plan: gather inputs, schedule, render, send
-    to every user_id. Returns the rendered message text. status_msg, if
-    given, is edited through the stages (used by the manual /studyplan
-    command's progress display)."""
-    # status_msg (from study_plan_command) already reads "Scanning course
-    # files..."; editing it to the same text makes Telegram raise "Message
-    # is not modified", so the first stage needs no edit.
-    if user_id is None and user_ids and len(user_ids) == 1:
-        user_id = user_ids[0]
-    inputs = await gather_weekly_study_inputs(session, user_id=user_id)
-    if user_id is not None and not db.private_context_is_current(user_id):
-        return None
-
-    if not inputs["gaps"]:
-        text = "\n".join(
-            ["📘 No free study gaps found in next week's schedule, fully booked! No study plan to suggest this week.", ""]
-            + render_behind_lines(inputs["rows"])
-        )
-        failed = []
-        for uid in user_ids:
-            if user_id == uid and not db.private_context_is_current(uid):
-                return None
-            if not is_user_allowed(uid):
-                continue
-            try:
-                for chunk in _split_message(text):
-                    if user_id == uid and not db.private_context_is_current(uid):
-                        return None
-                    await bot.send_message(chat_id=uid, text=chunk, parse_mode="HTML")
-            except Exception as e:
-                logging.warning("run_weekly_study_plan_job: failed to send to %s: %s", uid, e)
-                failed.append(uid)
-        if failed:
-            raise RuntimeError(f"Weekly study plan failed to send to {len(failed)} user(s)")
-        return text
-
-    if status_msg:
-        await status_msg.edit_text("📘 Building your weekly study plan...\n\n🧠 Scheduling sessions...")
-    short_courses = often_skipped_courses(user_id, datetime.now(TZ_BERLIN)) if user_id is not None else set()
-    plan = schedule_study_sessions(inputs["gaps"], inputs["rows"], inputs["exams"], inputs["week_start"], short_courses)
-    progress = load_study_progress(user_id=user_id)
-    progress["last_plan"] = plan["sessions"]
-    progress["last_plan_done"] = []
-    plan_id = secrets.token_hex(6)
-    progress["last_plan_id"] = plan_id
-    save_study_progress(progress, user_id=user_id)
-
-    text = render_weekly_study_plan_message(plan, inputs["gaps"], inputs["exams"], inputs["rows"])
-    if short_courses:
-        names = ", ".join(sorted(html.escape(c) for c in short_courses))
-        text += (f"\n\n⏱️ <i>Shorter sessions (max {STUDY_PLAN_SHORT_SESSION_MINUTES} min) for {names}:"
-                 " most of their recent blocks were skipped.</i>")
-    reply_markup = build_study_plan_keyboard(plan["sessions"], [], plan_id) if plan["sessions"] else None
-    now = datetime.now(TZ_BERLIN)
-    if user_id is not None and not db.private_context_is_current(user_id):
-        return None
-    failed = []
-    for uid in user_ids:
-        if user_id == uid and not db.private_context_is_current(uid):
-            return None
-        if not is_user_allowed(uid):
-            continue
-        summary = study_block_summary_line(uid, now)
-        chunks = _split_message(f"{text}\n\n{summary}" if summary else text)
-        try:
-            for i, chunk in enumerate(chunks):
-                if user_id == uid and not db.private_context_is_current(uid):
-                    return None
-                await bot.send_message(chat_id=uid, text=chunk, parse_mode="HTML", reply_markup=reply_markup if i == len(chunks) - 1 else None)
-        except Exception as e:
-            logging.warning("run_weekly_study_plan_job: failed to send to %s: %s", uid, e)
-            failed.append(uid)
-    if failed:
-        raise RuntimeError(f"Weekly study plan failed to send to {len(failed)} user(s)")
-    return text
-
-
 def _toggle_studied(progress: dict, unit: dict, cid: str) -> bool:
     """Flip one unit's studied state by hand; returns the new state.
-    Unmarking also clears minutes the weekly plan credited to its tasks,
+    Unmarking also clears any previously credited minutes on its tasks,
     so the unit really starts over."""
     studied = progress.setdefault("studied", {}).setdefault(cid, [])
     if unit["done"]:
@@ -1612,48 +1411,6 @@ def _toggle_studied(progress: dict, unit: dict, cid: str) -> bool:
         return False
     studied.append(unit["file"])
     return True
-
-
-async def handle_study_plan_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """A session button on the weekly plan message: credit (or take back)
-    that session's minutes to its tasks and refresh the checkmarks."""
-    query = update.callback_query
-    user_id = update.effective_user.id if update.effective_user else None
-    if (user_id is None or not db.private_context_is_current(user_id)
-            or not is_user_allowed(user_id)):
-        await query.answer("This action is no longer available.", show_alert=True)
-        return
-    progress = load_study_progress(user_id=user_id)
-    plan = progress.get("last_plan", [])
-    try:
-        _, callback_plan_id, raw_idx = query.data.split("|", 2)
-        if callback_plan_id != progress.get("last_plan_id"):
-            raise ValueError("stale plan")
-        idx = int(raw_idx)
-        if idx < 0 or idx >= len(plan):
-            raise IndexError("invalid session index")
-        s = plan[idx]
-        pieces = s["pieces"]
-    except (ValueError, IndexError, KeyError):
-        await query.answer("This plan is outdated, run /studyplan again.", show_alert=True)
-        return
-    done = progress.setdefault("last_plan_done", [])
-    now_done = idx not in done
-    sign = 1 if now_done else -1
-    for p in pieces:
-        task_minutes = progress.setdefault("task_minutes", {}).setdefault(p["cid"], {})
-        task_minutes[p["task_key"]] = max(0, task_minutes.get(p["task_key"], 0) + sign * p["minutes"])
-    if now_done:
-        done.append(idx)
-    else:
-        done.remove(idx)
-    save_study_progress(progress, user_id=user_id)
-    await query.answer("Session done ✅" if now_done else "Session unmarked")
-    try:
-        await query.edit_message_reply_markup(reply_markup=build_study_plan_keyboard(
-            plan, done, progress["last_plan_id"]))
-    except Exception as e:
-        logging.debug("handle_study_plan_toggle: keyboard refresh skipped: %s", e)
 
 
 async def _own_session(user_id: Optional[int]):
@@ -1743,7 +1500,7 @@ def render_track_menu(progress: dict, user_id: Optional[int] = None) -> tuple:
     mode = "manual selection" if tracked is not None else "automatic (courses with lectures held this semester)"
     lines = [
         "🎯 <b>Tracked Courses</b>",
-        "Only the selected courses appear in /progress and the weekly study plan.",
+        "Only the selected courses appear in /progress.",
         f"Mode: <i>{mode}</i>",
         "━━━━━━━━━━━━━━━━━━",
         "Tap a course to add or remove it.",
@@ -1903,17 +1660,12 @@ async def handle_study_progress_menu(update: Update, context: ContextTypes.DEFAU
 
     if data in ("sp_progress", "sp_progress_refresh"):
         text, markup = render_progress_overview(rows)
-        if query.message.reply_markup and any(b.callback_data and b.callback_data.startswith("sp_plan|") for row in query.message.reply_markup.inline_keyboard for b in row):
-            # Opened from the weekly plan message: keep the plan intact and
-            # show the overview as a new message instead of overwriting it.
-            await query.message.reply_text(text, parse_mode="HTML", reply_markup=markup)
-        else:
-            try:
-                await query.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
-            except Exception as e:
-                # 🔄 Refresh with nothing changed: Telegram rejects an identical edit.
-                if "not modified" not in str(e).lower():
-                    raise
+        try:
+            await query.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
+        except Exception as e:
+            # 🔄 Refresh with nothing changed: Telegram rejects an identical edit.
+            if "not modified" not in str(e).lower():
+                raise
         return
 
     parts = data.split("|")
@@ -1944,49 +1696,7 @@ async def handle_study_progress_menu(update: Update, context: ContextTypes.DEFAU
     await query.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
 
 
-study_plan_in_progress: set = set()
-
-
-async def study_plan_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Manual on-demand "/studyplan" trigger - same progress-message
-    pattern as _run_check_now: one status message edited through stages,
-    then the plan itself is delivered as its own message by
-    run_weekly_study_plan_job (shared with the automatic weekly trigger)."""
-    user_id = update.effective_user.id if update.effective_user else None
-    if user_id is None or not is_user_allowed(user_id):
-        return
-    chat_id = update.effective_chat.id
-    if chat_id in study_plan_in_progress:
-        await update.message.reply_text("⚠️ A study plan is already being generated.")
-        return
-
-    study_plan_in_progress.add(chat_id)
-    try:
-        status_msg = await update.message.reply_text(
-            "📘 Building your weekly study plan...\n\n📚 Scanning course files...",
-            disable_notification=True,
-        )
-        active_session = await _own_session(user_id)
-        result = await run_weekly_study_plan_job(
-            context.bot, [user_id], active_session, status_msg=status_msg, user_id=user_id,
-        )
-        if result is None:
-            try:
-                await status_msg.delete()
-            except TelegramError as ignored_error:
-                logging.info("Ignored a failed best-effort step: %s: %s", type(ignored_error).__name__, ignored_error)
-        else:
-            await status_msg.edit_text("✅ Study plan ready, see below 👇")
-    except Exception as e:
-        if db.private_context_is_current(user_id):
-            await update.message.reply_text(f"❌ Fatal error: {e}")
-        logging.exception("study_plan_command failed")
-    finally:
-        study_plan_in_progress.discard(chat_id)
-
-
-# ── study pack: the material for a study block that just started ──────────────
-STUDY_PACK_DUE_DAYS = 7  # tasks due within this many days are listed with the pack
+# ── course file quick buttons (used for tight campus-switch catch-up) ─────────
 STUDY_PACK_KINDS = ("problem_set", "slides")  # newest file of each kind is offered
 
 
@@ -2066,194 +1776,3 @@ async def build_catch_up_buttons(event: dict, user_id: int) -> Optional[InlineKe
     courses = (student_courses(user_id) if user_id else state.courses_map)
     buttons = await course_file_buttons(cid, courses.get(cid) or event.get("title") or "your course", user_id, CATCH_UP_KINDS)
     return InlineKeyboardMarkup(buttons) if buttons else None
-
-
-def _due_tasks(user_id: int, now: datetime, course: Optional[str] = None) -> list[dict]:
-    """The student's own open tasks due in the next STUDY_PACK_DUE_DAYS days,
-    soonest first (only that course's when `course` is given)."""
-    horizon = now + timedelta(days=STUDY_PACK_DUE_DAYS)
-    due = []
-    for t in user_tasks(user_id):
-        if not t.get("due_time"):  # a done task is deleted
-            continue
-        when = task_due(t)
-        if when is None:
-            continue
-        if now <= when <= horizon and (course is None or t.get("course") == course):
-            due.append({**t, "due_dt": when})
-    return sorted(due, key=lambda t: t["due_dt"])
-
-
-def study_pack_course(window: dict, user_id: int, now: datetime) -> Optional[tuple[str, str]]:
-    """(cid, course name) the block is for: preparing the next class, else
-    reviewing the one that just ended, else the course with the nearest
-    deadline. None when nothing points to a course."""
-    courses = (student_courses(user_id) if user_id else state.courses_map)
-    for key, title_key in (("before_cid", "before"), ("after_cid", "after")):
-        cid = window.get(key)
-        if cid:
-            return cid, courses.get(cid) or window.get(title_key) or "your course"
-    by_name = {name: cid for cid, name in courses.items()}
-    for task in _due_tasks(user_id, now):
-        if task.get("course") in by_name:
-            return by_name[task["course"]], task["course"]
-    return None
-
-
-async def build_study_pack(window: dict, user_id: int, now: datetime) -> tuple[str, Optional[InlineKeyboardMarkup]]:
-    """HTML text and download buttons for a study block that starts now."""
-    kind = window.get("study_type") or {}
-    course = study_pack_course(window, user_id, now)
-    title = f"📘 <b>{html.escape(course[1])}</b>" if course else "📚 <b>Study block</b>"
-    lines = [
-        "📚 <b>STUDY BLOCK STARTED</b>",
-        "━━━━━━━━━━━━━━━━━━",
-        f"{title} · {kind.get('emoji', '')} {html.escape(kind.get('label', 'Study'))}",
-        f"🕒 Until {window['end_dt']:%H:%M} ({format_hours(window['duration_minutes'])})",
-    ]
-    if kind.get("hint"):
-        lines.append(f"💡 <i>{html.escape(kind['hint'])}</i>")
-    if window.get("study_spot"):
-        lines.append(f"📍 {html.escape(window['study_spot'])}")
-    for task in _due_tasks(user_id, now, course[1] if course else None)[:2]:
-        lines.append(f"⏰ Due {task['due_dt']:%a %d.%m %H:%M}: {html.escape(str(task['text']))}")
-
-    if course:
-        skipped = _recent_skips(user_id, course[1], now)
-        if skipped >= STUDY_SKIP_NUDGE:
-            lines.append(f"↩️ <i>You skipped the last {skipped} blocks for this course; even a short session today keeps it on track.</i>")
-
-    buttons = await course_file_buttons(course[0], course[1], user_id) if course else []
-    if buttons:
-        lines.append("📎 Ready for you:")
-    start_ts = int(window["start_dt"].timestamp())
-    buttons.append([InlineKeyboardButton("✅ Studied", callback_data=f"sp_block|{user_id}|{start_ts}|done"),
-                    InlineKeyboardButton("⏭ Skipped", callback_data=f"sp_block|{user_id}|{start_ts}|skipped")])
-    lines.append("━━━━━━━━━━━━━━━━━━")
-    return "\n".join(lines), InlineKeyboardMarkup(buttons)
-
-
-STUDY_SKIP_NUDGE = 2  # skipped blocks in a row (per course) before the pack mentions it
-STUDY_SKIP_LOOKBACK_SECONDS = 14 * 86400
-STUDY_SKIP_MIN_ANSWERS = 2
-STUDY_MAKEUP_DAYS = 3  # how far ahead a skipped block's make-up slot is looked for
-
-
-def often_skipped_courses(user_id: int, now: datetime) -> set[str]:
-    """Courses whose answered blocks in the past two weeks were at least half
-    skipped (with STUDY_SKIP_MIN_ANSWERS answers or more): the weekly plan
-    gives them short sessions."""
-    answers: dict[str, list[str]] = {}
-    for b in study_block_log(user_id, now.timestamp() - STUDY_SKIP_LOOKBACK_SECONDS, now.timestamp()):
-        if b.get("course") and b["status"] in ("done", "skipped"):
-            answers.setdefault(b["course"], []).append(b["status"])
-    return {c for c, a in answers.items() if len(a) >= STUDY_SKIP_MIN_ANSWERS and a.count("skipped") * 2 >= len(a)}
-
-
-async def find_makeup_slot(user_id: int, now: datetime) -> Optional[dict]:
-    """The student's next study window starting after `now`, today or in the
-    next STUDY_MAKEUP_DAYS days; None when there is none or the timetable
-    can't be read."""
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=TZ_BERLIN)
-    session = get_user_session(user_id)
-    events: list = []
-    fetched: set = set()
-    for offset in range(STUDY_MAKEUP_DAYS + 1):
-        day = (now + timedelta(days=offset)).date()
-        week_start = day - timedelta(days=day.weekday())
-        if week_start not in fetched:
-            fetched.add(week_start)
-            events += await get_calendar_events(session=session, week_start=week_start, user_id=user_id) or []
-        for w in find_study_windows_for_day(events, day, reference_now=now if offset == 0 else None, user_id=user_id):
-            if w["start_dt"] > now:
-                return w
-    return None
-STUDY_BLOCK_WEEK_SECONDS = 7 * 86400
-
-
-def _recent_skips(user_id: int, course: str, now: datetime) -> int:
-    """How many of the course's latest answered blocks in the past week were
-    skipped in a row (newest first)."""
-    answered = [b for b in study_block_log(user_id, now.timestamp() - STUDY_BLOCK_WEEK_SECONDS, now.timestamp())
-                if b.get("course") == course and b["status"] in ("done", "skipped")]
-    count = 0
-    for block in reversed(answered):
-        if block["status"] != "skipped":
-            break
-        count += 1
-    return count
-
-
-def study_block_summary_line(user_id: int, now: datetime) -> str:
-    """ "📊 Study blocks last week: 3 of 5 used (1 skipped, 1 unanswered)",
-    or "" when no block was sent in the past seven days."""
-    blocks = study_block_log(user_id, now.timestamp() - STUDY_BLOCK_WEEK_SECONDS, now.timestamp())
-    if not blocks:
-        return ""
-    done = sum(b["status"] == "done" for b in blocks)
-    skipped = sum(b["status"] == "skipped" for b in blocks)
-    open_ = len(blocks) - done - skipped
-    parts = [f"{skipped} skipped"] if skipped else []
-    if open_:
-        parts.append(f"{open_} unanswered")
-    extra = f" ({', '.join(parts)})" if parts else ""
-    return f"📊 <b>Study blocks last week:</b> {done} of {len(blocks)} used{extra}"
-
-
-async def handle_study_block_feedback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Answer an owned study pack, including buttons sent before owner IDs."""
-    query = update.callback_query
-    parts = query.data.split("|")
-    user_id = query.from_user.id
-    if len(parts) == 3:
-        # Old cards omitted the owner. The private sent-block lookup below
-        # still requires this timestamp to belong to the tapping student.
-        parts.insert(1, str(user_id))
-    if (len(parts) != 4 or parts[3] not in ("done", "skipped")
-            or not parts[1].isdigit() or not parts[2].isdigit()):
-        await query.answer()
-        return
-    if int(parts[1]) != user_id:
-        await query.answer("This study block belongs to another account.", show_alert=True)
-        return
-    if not is_user_allowed(user_id) or not db.private_context_is_current(user_id):
-        await query.answer("This action is no longer available.", show_alert=True)
-        return
-    start_ts = int(parts[2])
-    sent_block = next((block for block in study_block_log(user_id, start_ts, start_ts + 1)
-                       if block["ts"] == start_ts), None)
-    if sent_block is None or sent_block.get("status") != "sent":
-        await query.answer("This study block was already answered or has expired.", show_alert=True)
-        return
-    record_study_block(user_id, start_ts, parts[3])
-    await query.answer("Nice work! 💪" if parts[3] == "done" else "Noted, let's find another time.")
-    # keep the download buttons, swap the answer row for the answer
-    rows = [row for row in (query.message.reply_markup.inline_keyboard if query.message.reply_markup else [])
-            if not any((b.callback_data or "").startswith("sp_block|") for b in row)]
-    rows.append([InlineKeyboardButton("✅ Studied" if parts[3] == "done" else "⏭ Skipped", callback_data="sp_block|answered")])
-    makeup_line = None
-    if parts[3] == "skipped":
-        try:
-            slot = await find_makeup_slot(user_id, datetime.now(TZ_BERLIN))
-        except Exception as e:
-            logging.warning("Study block feedback: no make-up slot (%s)", e)
-            slot = None
-        if not db.private_context_is_current(user_id):
-            return
-        if slot:
-            spot = f" · 📍 {html.escape(slot['study_spot'])}" if slot.get("study_spot") else ""
-            makeup_line = (f"↪️ <b>Make-up slot:</b> {slot['start_dt']:%a %H:%M}–{slot['end_dt']:%H:%M} "
-                           f"({format_hours(slot['duration_minutes'])}){spot}")
-        else:
-            makeup_line = "↪️ <i>No free study window in the next few days; the weekly plan will make room.</i>"
-    if not db.private_context_is_current(user_id):
-        return
-    try:
-        if makeup_line and query.message.text_html:
-            await query.edit_message_text(f"{query.message.text_html}\n{makeup_line}", parse_mode="HTML",
-                                          reply_markup=InlineKeyboardMarkup(rows))
-        else:
-            await query.edit_message_reply_markup(InlineKeyboardMarkup(rows))
-    except TelegramError as e:
-        logging.debug("Study block feedback: message not updated: %s", e)

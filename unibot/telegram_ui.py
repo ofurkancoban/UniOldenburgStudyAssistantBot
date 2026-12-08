@@ -419,7 +419,7 @@ async def _reply_or_edit(sender, text, reply_markup=None, parse_mode=None):
 
 MAIN_KEYBOARD_ROWS = (
     ("📁 Files", "📅 Schedule", "✅ Tasks"),
-    ("🍽️ Mensa", "📘 Study Plan", "📊 Progress"),
+    ("🍽️ Mensa", "📊 Progress"),
     ("📝 Exams", "🔄 Check", "⚙️ Status"),
 )
 MAIN_KEYBOARD_LABELS = frozenset(label for row in MAIN_KEYBOARD_ROWS for label in row)

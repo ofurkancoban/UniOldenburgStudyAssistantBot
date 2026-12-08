@@ -101,7 +101,7 @@ from unibot.monitoring import (
     show_last_messages,
 )
 from unibot.exams import exams_command, get_my_module_codes
-from unibot.study_plan import progress_command, study_plan_command, track_courses_command
+from unibot.study_plan import progress_command, track_courses_command
 from unibot.tasks import _handle_task_wizard_reply, send_tasks_menu
 from unibot.enrollment import _handle_fastenroll_wizard_reply, send_fastenroll_list
 from unibot.voice import nav_stack
@@ -191,9 +191,6 @@ async def handle_status_group(update: Update, context: ContextTypes.DEFAULT_TYPE
             uid = query.from_user.id
             set_pref(uid, "watch_previous_semester", not get_pref(uid, "watch_previous_semester"))
             rebuild_watched_courses(uid)
-        elif feature == "study_plan":
-            uid = query.from_user.id
-            set_pref(uid, "weekly_study_plan", not get_pref(uid, "weekly_study_plan"))
         elif feature == "travel":
             set_travel_mode(query.from_user.id, "bus" if get_travel_mode(query.from_user.id) == "bike" else "bike")
         text, keyboard = _status_group_view(group, uid)
@@ -1437,7 +1434,6 @@ async def handle_reply_buttons(update: Update, context: ContextTypes.DEFAULT_TYP
         # generic loading message below. Matched exactly, before the loose
         # keyword checks ("Study Plan" etc. must not fall through to them).
         study_buttons = {
-            "📘 Study Plan": study_plan_command,
             "📊 Progress": progress_command,
             "🎯 Courses": track_courses_command,
             "🎯 Track Courses": track_courses_command,
@@ -1528,7 +1524,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• 📅 <b>Schedule:</b> Today's lecture timetable & calendar\n"
         "• ✅ <b>Tasks:</b> Manage personal tasks & deadlines\n"
         "• 🍽️ <b>Mensa:</b> Today's cafeteria food menu\n"
-        "• 📘 <b>Study Plan:</b> Weekly study schedule & modules\n"
         "• 📊 <b>Progress:</b> Track study progress & completion\n"
         "• 📝 <b>Exams:</b> Open exam registrations & dates\n"
         "• 🔄 <b>Check:</b> Instantly scan for new files & grades\n"

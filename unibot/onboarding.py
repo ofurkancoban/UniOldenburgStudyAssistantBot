@@ -65,11 +65,11 @@ QUESTIONS = (
      "Lets you ask the assistant about your grades. They are sent to the outside AI services (GWDG, OpenRouter) "
      "only for that question.", True),
     ("campus_anchor", "🏫 Home campus",
-     "Used for study spots and the mensa when your classes don't say where you are.", False),
+     "Used for the mensa when your classes don't say where you are.", False),
     ("diet", "🍽️ Diet",
      "The lunch pick in the morning summary and \"What should I eat?\" only show what fits.", False),
     ("morning_time", "🌅 Morning summary",
-     "Your day in one message: weather, classes, study windows, mensa and exams. Finer times in /settings.",
+     "Your day in one message: weather, classes, free time, mensa and exams. Finer times in /settings.",
      False),
     ("quiet_hours", "🌙 Quiet hours",
      "Course updates arriving then wait and come after your morning summary. Grades and exams always come.",

@@ -525,14 +525,22 @@ async def _call_openrouter_once(system_prompt: str, user_text: str, temperature:
         return None
 
 
+TTS_DEFAULT_TIMEOUT_SECONDS = 60
+TTS_DEFAULT_ATTEMPTS = 2
+TTS_INTERACTIVE_RETRY_PAUSE_SECONDS = 2
+
+
 async def synthesize_speech(text: str, can_send: Optional[Callable[[], bool]] = None) -> Optional[tuple]:
     """_synthesize_speech_once, retried and with a longer timeout while
-    _ai_patience is set (see _call_openrouter)."""
+    _ai_patience is set (see _call_openrouter). Even interactive TTS calls
+    get a 60s timeout and one retry because free-tier speech synthesis can
+    occasionally exceed 30s on longer summaries."""
     if (can_send is not None and not can_send()) or not use_ai_budget():
         return None
     patience = _ai_patience.get()
-    timeout = max(30, patience[0]) if patience else 30
-    attempts = patience[1] if patience else 1
+    timeout = max(TTS_DEFAULT_TIMEOUT_SECONDS, patience[0]) if patience else TTS_DEFAULT_TIMEOUT_SECONDS
+    attempts = patience[1] if patience else TTS_DEFAULT_ATTEMPTS
+    pause = AI_RETRY_PAUSE_SECONDS if patience else TTS_INTERACTIVE_RETRY_PAUSE_SECONDS
     for attempt in range(attempts):
         if can_send is not None and not can_send():
             return None
@@ -543,7 +551,7 @@ async def synthesize_speech(text: str, can_send: Optional[Callable[[], bool]] = 
             return result
         if attempt + 1 < attempts:
             logging.info("TTS call: retrying (%s/%s)", attempt + 2, attempts)
-            await asyncio.sleep(AI_RETRY_PAUSE_SECONDS)
+            await asyncio.sleep(pause)
     return None
 
 

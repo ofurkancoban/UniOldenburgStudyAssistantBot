@@ -57,8 +57,9 @@ class IcsTests(unittest.TestCase):
         self.assertEqual(ics.count("TRANSP:OPAQUE"), 4)
         self.assertIn("DTSTART:20261104T110000Z", ics)  # 12:00 Berlin (CET) is 11:00 UTC
         self.assertIn("SUMMARY:🥗 Lunch at Mensa Uhlhornsweg", ics)
-        self.assertIn("SUMMARY:📚 Study block: Deep work", ics)
-        self.assertIn("LOCATION:BIS library\\, 2nd floor quiet room", ics)
+        self.assertIn("SUMMARY:🕒 Free time", ics)
+        self.assertNotIn("Study block", ics)
+        self.assertNotIn("LOCATION:BIS", ics)
 
     def test_lines_are_folded_and_text_escaped(self):
         entry = {**self._entries()[0], "description": "a; b, c\nd " + "x" * 200}
@@ -183,10 +184,7 @@ class StudyBuddyTests(unittest.TestCase):
         windows = study_week.common_windows(mine, theirs)
         self.assertEqual([(w["start_dt"].strftime("%H:%M"), w["end_dt"].strftime("%H:%M"), w["minutes"]) for w in windows],
                          [("14:00", "16:00", 120)])  # 09:30-10:00 is too short, the lunch never counts
-        self.assertEqual(windows[0]["spot"], "BIS library, 2nd floor quiet room")
-        other_campus = study_week.common_windows([_window(WED, "14:00", "16:00")],
-                                                 [_window(WED, "14:00", "16:00", campus="wechloy")])
-        self.assertIsNone(other_campus[0]["spot"])
+        self.assertNotIn("spot", windows[0])
 
     def test_only_opted_in_classmates_with_a_shared_course(self):
         self.assertEqual(study_week.buddy_candidates(self.A), [(self.B, ["Econometrics"])])  # C shares nothing
@@ -208,7 +206,7 @@ class StudyBuddyTests(unittest.TestCase):
         self.assertEqual(later, [])
         lines = study_week.format_buddy_lines(matches)
         self.assertEqual(lines[0], "👥 <b>Common free time with Ahmet</b> (Econometrics):")
-        self.assertEqual(lines[1], "   • Wed 14:00–16:00 (2h) · 📍 BIS library, 2nd floor quiet room")
+        self.assertEqual(lines[1], "   • Wed 14:00–16:00 (2h)")
 
     def test_view_explains_the_privacy_and_toggles(self):
         storage.set_study_buddy_enabled(self.A, False)
@@ -272,10 +270,6 @@ class WeeklyReportTests(unittest.TestCase):
     def test_report_lines(self):
         windows = [_window(WED, "10:00", "14:00"), _window(WED, "15:00", "19:00"),
                    {"kind": "lunch", "start_dt": _at(WED, "12:00"), "end_dt": _at(WED, "12:45"), "duration_minutes": 45}]
-        for start, minutes, status in (("10:00", 240, "done"), ("15:00", 240, "done"), ("17:00", 120, "skipped")):
-            ts = int(_at(WED, start).timestamp())
-            storage.record_study_block(self.UID, ts, "sent", "Econometrics", minutes)
-            storage.record_study_block(self.UID, ts, status)
         outcomes = [{"due": _at(WED - timedelta(days=7), "12:00").isoformat(), "done": 1, "text": "PS"},
                     {"due": _at(WED - timedelta(days=14), "12:00").isoformat(), "done": 1, "text": "PS"},
                     {"due": _at(WED - timedelta(days=21), "12:00").isoformat(), "done": 1, "text": "PS"}]
@@ -288,8 +282,7 @@ class WeeklyReportTests(unittest.TestCase):
             text = asyncio.run(study_week.weekly_report(self.UID, _at(SUN, "18:00")))
         self.assertIn("📊 <b>Weekly report</b> (02.11–08.11)", text)
         self.assertIn("Free time between classes this week: <b>8h</b>", text)
-        self.assertIn("<b>8h</b> of it went into planned study blocks (efficiency: 100%) 🎯", text)
-        self.assertIn("Study blocks: 2 of 3 done", text)
+        self.assertNotIn("study blocks", text.lower())
         self.assertIn("🔥 3 weeks in a row with every deadline done on time! (3-week streak)", text)
 
     def test_watcher_sends_on_sunday_evening_once(self):

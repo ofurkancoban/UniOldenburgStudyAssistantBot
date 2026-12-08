@@ -11,7 +11,7 @@ import math
 import re
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, WebAppInfo
@@ -20,9 +20,11 @@ from telegram.error import TelegramError
 
 from exam_reminder import (
     STUMS_DOCUMENTS,
+    activate_tuition_remind_later,
     compute_transcript_summary,
     download_stums_document,
     filter_exams_by_module_codes,
+    format_tuition_due_date,
     get_all_exam_dates,
     get_grades,
     get_open_exam_registrations,
@@ -615,7 +617,7 @@ async def build_tuition_status_text(session=None, user_id=None) -> tuple[str, In
             lines.append(
                 f"🗓️ <b>Semester:</b> {html.escape(inv['period'])}\n"
                 f"💰 <b>Amount Due:</b> <b>{html.escape(inv['to_pay'])}</b> (Paid: {html.escape(inv['credit'])})\n"
-                f"⏰ <b>Due Date:</b> <code>{html.escape(inv['due_date'])}</code>\n"
+                f"⏰ <b>Due Date:</b> <code>{html.escape(format_tuition_due_date(inv['due_date']))}</code>\n"
                 f"🔖 <b>Purpose (Verwendungszweck):</b> <code>{html.escape(inv['purpose'])}</code>"
             )
             lines.append("━━━━━━━━━━━━━━━━━━")
@@ -630,7 +632,7 @@ async def build_tuition_status_text(session=None, user_id=None) -> tuple[str, In
             lines.append(
                 f"• <b>{html.escape(inv['period'])}</b>\n"
                 f"  💳 Paid: <code>{html.escape(inv['credit'])}</code> / Due: <code>{html.escape(inv['to_pay'])}</code>\n"
-                f"  📅 Due Date: <code>{html.escape(inv['due_date'])}</code> | Ref: <code>{html.escape(inv['purpose'])}</code>"
+                f"  📅 Due Date: <code>{html.escape(format_tuition_due_date(inv['due_date']))}</code> | Ref: <code>{html.escape(inv['purpose'])}</code>"
             )
 
     kb = InlineKeyboardMarkup([
@@ -665,6 +667,75 @@ async def handle_tuition_status(update: Update, context: ContextTypes.DEFAULT_TY
     if not db.private_context_is_current(user_id):
         return
     await status_msg.edit_text(text, parse_mode="HTML", reply_markup=kb)
+
+
+def _format_days_list(days: list[int]) -> str:
+    if len(days) == 1:
+        return str(days[0])
+    return f"{', '.join(str(d) for d in days[:-1])} and {days[-1]}"
+
+
+async def _update_tuition_alert_message(query, note: Optional[str]) -> None:
+    msg = getattr(query, "message", None)
+    if note and msg is not None:
+        base_html = getattr(msg, "text_html", None)
+        if not base_html:
+            base_html = html.escape(getattr(msg, "text", "") or "")
+        try:
+            await query.edit_message_text(f"{base_html}\n\n{note}", parse_mode="HTML", reply_markup=None)
+            return
+        except TelegramError:
+            pass
+    try:
+        await query.edit_message_reply_markup(reply_markup=None)
+    except TelegramError:
+        pass
+
+
+async def handle_tuition_remind_later(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle `tuition_remind_later|<due_iso>` callback on a semester-fee alert."""
+    query = update.callback_query
+    if not query:
+        return
+    user = query.from_user
+    if not user or not is_user_allowed(user.id):
+        await query.answer("Access denied.", show_alert=True)
+        return
+    uid = user.id
+    if not db.private_context_is_current(uid):
+        await query.answer()
+        return
+
+    data = query.data or ""
+    expected_due_iso = data.split("|", 1)[1].strip() if "|" in data else ""
+    result = activate_tuition_remind_later(uid, expected_due_iso=expected_due_iso or None)
+    status = result.get("status")
+
+    if status == "paid":
+        await query.answer("This semester fee is already paid.")
+        await _update_tuition_alert_message(query, "✅ <i>Already marked as paid on StuMS.</i>")
+        return
+    if status != "scheduled":
+        await query.answer("This reminder is no longer active.")
+        await _update_tuition_alert_message(query, None)
+        return
+
+    due_date = result["due_date"]
+    remaining = result["remaining_days"]
+    due_display = due_date.strftime("%d/%m/%Y")
+    if remaining:
+        next_date = due_date - timedelta(days=remaining[0])
+        next_display = next_date.strftime("%d/%m/%Y")
+        day_word = "day" if remaining == [1] else "days"
+        note = (
+            f"⏰ <b>Reminder scheduled:</b> {_format_days_list(remaining)} {day_word} before "
+            f"{due_display} (next: {next_display}), unless paid earlier."
+        )
+        await query.answer(f"⏰ Next reminder: {next_display}")
+    else:
+        note = "⏰ <b>Noted:</b> No further reminders scheduled before the due date."
+        await query.answer("⏰ Noted!")
+    await _update_tuition_alert_message(query, note)
 
 
 async def tuition_command(update: Update, context: ContextTypes.DEFAULT_TYPE):

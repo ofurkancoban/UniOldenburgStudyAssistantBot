@@ -20,7 +20,6 @@ from unibot.storage import (
     get_scan_previous_semester_enabled,
     get_watch_previous_semester_enabled,
     get_wardrobe_feature_enabled,
-    get_weekly_study_plan_enabled,
 )
 
 PREFS_KIND = "preferences"
@@ -56,7 +55,7 @@ DIETS = {
 MORNING_SECTIONS = {
     "weather": "🌤️ Weather",
     "classes": "📅 Today's classes",
-    "study": "📚 Study windows",
+    "study": "🕒 Free time",
     "mensa": "🍽️ Mensa",
     "exams": "⏳ Exam countdown",
 }
@@ -75,7 +74,6 @@ BUDGET_MAX_PRICE = 3.50
 DEFAULTS: dict[str, Any] = {
     "watch_previous_semester": False,
     "scan_previous_semester": False,
-    "weekly_study_plan": False,
     "exam_thresholds": "standard",
     "tuition_reminders": "smart",
     "campus_anchor": "both",
@@ -121,7 +119,7 @@ def validate(key: str, value) -> Any:
         if not isinstance(value, str) or value not in choices[key]:
             raise ValueError(f"{key} must be one of {sorted(choices[key])}")
         return value
-    if key in ("watch_previous_semester", "scan_previous_semester", "weekly_study_plan", "outfit",
+    if key in ("watch_previous_semester", "scan_previous_semester", "outfit",
                "outfit_evening", "outfit_midday"):
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a boolean")
@@ -154,7 +152,6 @@ def validate(key: str, value) -> Any:
 # carries over to the primary admin, everyone else starts from the default.
 _LEGACY_GLOBAL_SWITCHES = {
     "scan_previous_semester": get_scan_previous_semester_enabled,
-    "weekly_study_plan": get_weekly_study_plan_enabled,
     "outfit": get_wardrobe_feature_enabled,
 }
 

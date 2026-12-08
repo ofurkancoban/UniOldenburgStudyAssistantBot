@@ -2,48 +2,13 @@
 
 import unittest
 from datetime import datetime
-from types import SimpleNamespace
 from unittest import mock
 
 from tests.testenv import use_temp_db
 
 use_temp_db()
 
-from unibot import auth, db, study_plan, watcher  # noqa: E402
-
-
-class StudyBlockCompatibilityTests(unittest.IsolatedAsyncioTestCase):
-    async def press(self, data, *, recorded=True):
-        query = SimpleNamespace(
-            data=data, from_user=SimpleNamespace(id=901), answer=mock.AsyncMock(),
-            message=SimpleNamespace(reply_markup=None),
-            edit_message_reply_markup=mock.AsyncMock(),
-        )
-        record = mock.Mock()
-        with auth.acting_as(901), \
-                mock.patch.object(study_plan, "is_user_allowed", return_value=True), \
-                mock.patch.object(study_plan, "study_block_log", return_value=(
-                    [{"ts": 123, "status": "sent"}] if recorded else [])), \
-                mock.patch.object(study_plan, "record_study_block", record):
-            await study_plan.handle_study_block_feedback(SimpleNamespace(callback_query=query), None)
-        return record, query
-
-    async def test_old_card_can_answer_its_owners_recorded_block(self):
-        record, _ = await self.press("sp_block|123|done")
-        record.assert_called_once_with(901, 123, "done")
-
-    async def test_new_card_can_answer_its_owners_recorded_block(self):
-        record, _ = await self.press("sp_block|901|123|done")
-        record.assert_called_once_with(901, 123, "done")
-
-    async def test_another_owners_card_is_rejected(self):
-        record, query = await self.press("sp_block|902|123|done")
-        record.assert_not_called()
-        self.assertTrue(query.answer.await_args.kwargs["show_alert"])
-
-    async def test_legacy_card_cannot_create_an_unowned_block(self):
-        record, _ = await self.press("sp_block|123|done", recorded=False)
-        record.assert_not_called()
+from unibot import auth, db, watcher  # noqa: E402
 
 
 class WatcherRetryCompatibilityTests(unittest.IsolatedAsyncioTestCase):
