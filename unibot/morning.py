@@ -889,6 +889,7 @@ async def build_ai_daily_plan_narration(today_events: list, target_date, name: O
     narration = await _call_openrouter(
         DAILY_PLAN_NARRATION_SYSTEM_PROMPT, user_prompt, temperature=1.15,
         can_send=lambda: user_id is None or personal_ai_allowed(user_id),
+        feature="daily_plan_voice",
     )
     return narration.strip() if narration else None
 
@@ -979,6 +980,7 @@ async def build_ai_weekly_plan_narration(events: list, week_start, week_end, nam
     narration = await _call_openrouter(
         WEEKLY_PLAN_NARRATION_SYSTEM_PROMPT, user_prompt, temperature=1.15,
         can_send=lambda: user_id is None or personal_ai_allowed(user_id),
+        feature="weekly_plan_voice",
     )
     return narration.strip() if narration else None
 
@@ -1014,13 +1016,49 @@ async def _send_voice_to_users(bot, user_ids, text: str):
             logging.info("Ignored a failed best-effort step: %s: %s", type(ignored_error).__name__, ignored_error)
 
 
+# Voice messages a student asks for (🎧 file summary, 🔊 daily/weekly plan,
+# spoken answers): at most this many a day. Automatic ones (the morning
+# summary's voice) don't count, and administrators have no limit.
+VOICE_DAILY_LIMIT = 2
+VOICE_USAGE_RECORD = "voice_usage"
+VOICE_LIMIT_NOTE = (f"🔇 You've used today's {VOICE_DAILY_LIMIT} voice messages, so this one comes as text. "
+                    "Voice is available again tomorrow.")
+
+
+def _voice_limited(user_id) -> bool:
+    return user_id is not None and not is_user_admin(user_id)
+
+
+def voice_limit_reached(user_id) -> bool:
+    """Whether the student has had today's requested voice messages."""
+    if not _voice_limited(user_id):
+        return False
+    used = personal_record(user_id, VOICE_USAGE_RECORD)
+    return (isinstance(used, dict) and used.get("date") == berlin_now().date().isoformat()
+            and int(used.get("count") or 0) >= VOICE_DAILY_LIMIT)
+
+
+def _count_requested_voice(user_id) -> None:
+    if not _voice_limited(user_id):
+        return
+    today = berlin_now().date().isoformat()
+    used = personal_record(user_id, VOICE_USAGE_RECORD)
+    count = int(used.get("count") or 0) if isinstance(used, dict) and used.get("date") == today else 0
+    save_personal_record(user_id, VOICE_USAGE_RECORD, {"date": today, "count": count + 1})
+
+
 async def _try_send_voice(sender, text: str, user_id=None) -> bool:
     """Best-effort: synthesize `text` via OpenRouter TTS, convert to
     OGG/Opus, and send it as a voice message on `sender`. Returns True on
     success, False on any failure (TTS unavailable, ffmpeg missing/failed,
     or the send itself raising) - callers decide what, if anything, to do
-    about a False result (e.g. fall back to sending the text)."""
+    about a False result (e.g. fall back to sending the text). Each voice
+    message sent counts toward the student's VOICE_DAILY_LIMIT; once it is
+    reached nothing is synthesized (callers check voice_limit_reached first
+    to say so)."""
     if user_id is not None and not get_ai_personal_enabled(user_id):
+        return False
+    if voice_limit_reached(user_id):
         return False
     result = await synthesize_speech(
         text,
@@ -1040,6 +1078,7 @@ async def _try_send_voice(sender, text: str, user_id=None) -> bool:
         if user_id is not None and not get_ai_personal_enabled(user_id):
             return False
         await sender.reply_voice(voice=await aread_bytes(ogg_path))
+        _count_requested_voice(user_id)
         return True
     except Exception as e:
         logging.error("_try_send_voice: failed to send voice message: %s", e)
@@ -1066,6 +1105,10 @@ async def send_daily_plan_voice(sender, events: list, target_date, user_id=None)
     if not get_ai_personal_enabled(owner):
         # nothing leaves the server: the plain schedule, built here, as text
         await sender.reply_text(f"{build_daily_plan_speech_text(events, target_date)}\n\n{AI_PERSONAL_OFF_NOTE}")
+        return
+    if voice_limit_reached(owner):
+        # no AI narration either: the plain schedule as text
+        await sender.reply_text(f"{build_daily_plan_speech_text(events, target_date)}\n\n{VOICE_LIMIT_NOTE}")
         return
     name = get_user_name(owner)
     try:
@@ -1094,6 +1137,9 @@ async def send_weekly_plan_voice(sender, events: list, week_start, user_id=None)
     if not get_ai_personal_enabled(owner):
         await sender.reply_text(f"{build_weekly_plan_speech_text(events, week_start, week_end)}\n\n{AI_PERSONAL_OFF_NOTE}")
         return
+    if voice_limit_reached(owner):
+        await sender.reply_text(f"{build_weekly_plan_speech_text(events, week_start, week_end)}\n\n{VOICE_LIMIT_NOTE}")
+        return
     name = get_user_name(owner)
     week_tasks = _week_tasks_for_range(week_start, week_end, user_id=owner)
     text = await build_ai_weekly_plan_narration(
@@ -1112,6 +1158,9 @@ async def send_text_and_voice(sender, text: str, user_id=None):
     voice note follows, since the text has already gone out and callers
     shouldn't have to handle a second failure mode on top of their own."""
     if user_id is not None and not get_ai_personal_enabled(user_id):
+        return
+    if voice_limit_reached(user_id):
+        await sender.reply_text(f"{text}\n\n{VOICE_LIMIT_NOTE}")
         return
     await sender.reply_text(text)
     if user_id is not None and not get_ai_personal_enabled(user_id):

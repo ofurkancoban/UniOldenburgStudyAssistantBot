@@ -443,6 +443,7 @@ async def pick_outfit_from_wardrobe(items: list[dict], weather: Optional[dict], 
             OUTFIT_RECOMMENDATION_SYSTEM_PROMPT, user_text,
             temperature=0.9, timeout=OUTFIT_AI_TIMEOUT_SECONDS, reasoning=False, model=model, gwdg_model=gwdg_model,
             can_send=lambda: personal_ai_allowed(user_id),
+            feature="outfit_pick",
         )
         if raw:
             break
@@ -1257,6 +1258,7 @@ async def tag_wardrobe_item(image_bytes: bytes, user_id: Optional[int] = None) -
         ]}],
         GWDG_VISION_MODEL, timeout=30,
         can_send=lambda: personal_ai_allowed(user_id),
+        feature="wardrobe_tagging",
     )
     tags = _validated_wardrobe_tags(_extract_json_object(raw)) if raw else None
     if tags:
@@ -1365,6 +1367,7 @@ async def describe_wardrobe_item(item: dict, image_bytes: bytes,
         [{"role": "user", "content": content}], GWDG_VISION_MODEL,
         temperature=0.2, timeout=30,
         can_send=lambda: personal_ai_allowed(user_id),
+        feature="wardrobe_description",
     )
 
 

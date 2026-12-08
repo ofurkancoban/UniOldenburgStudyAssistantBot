@@ -15,7 +15,6 @@ from urllib.parse import urljoin
 import aiohttp
 from bs4 import BeautifulSoup
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 from telegram.error import TelegramError
 
@@ -849,6 +848,7 @@ async def build_food_recommendation(loc_id: str = "2", user_id: Optional[int] = 
         prompt,
         temperature=0.9,
         can_send=lambda: owner is None or personal_ai_allowed(owner),
+        feature="meal_pick",
     )
     parsed = _extract_json_object(raw)
     chosen = None
@@ -942,14 +942,10 @@ def _avoided_by_codes(codes) -> set:
 
 
 async def _deliver_food_recommendation(sender, result: dict, user_id: Optional[int] = None):
-    """Send a build_food_recommendation() result the way it's meant to be
-    read: the Counter/Culinarium location + dish name as its own short text
-    message (quick to glance at, no need to replay the audio for it), a
-    photo of the dish when one can be matched on the Studierendenwerk's
-    public Speiseplan site, and the actual pick + reasoning spoken as a
-    full voice message - falling back to text if TTS/ffmpeg is
-    unavailable, so it's never silently dropped."""
-    from unibot.morning import _try_send_voice
+    """Send a build_food_recommendation() result: the Counter/Culinarium
+    location + dish name as its own short message, a photo of the dish when
+    one can be matched on the Studierendenwerk's public Speiseplan site, and
+    the pick's reasoning as text (no voice message)."""
     if result["category"] and result["dish"]:
         await sender.reply_text(f"📍 {_friendly_menu_category_label(result['category'])} - {result['dish']}",
                                 reply_markup=meal_feedback_keyboard())
@@ -961,10 +957,7 @@ async def _deliver_food_recommendation(sender, result: dict, user_id: Optional[i
             except Exception as e:
                 logging.warning("_deliver_food_recommendation: photo send failed: %s", e)
 
-    spoken_text = result["reasoning"]
-    await _show_typing(sender, action=ChatAction.RECORD_VOICE)
-    if not await _try_send_voice(sender, spoken_text, user_id=user_id):
-        await sender.reply_text(f"🍽️ {spoken_text}")
+    await sender.reply_text(f"🍽️ {result['reasoning']}")
 
 
 # Display order of the Mensa's counters/categories (unknown ones go last).

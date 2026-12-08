@@ -853,6 +853,7 @@ async def extract_task_suggestion(course_name: str, thread_title: Optional[str],
     raw = await _call_openrouter(
         TASK_SUGGESTION_SYSTEM_PROMPT, user_text,
         can_send=lambda: _course_task_allowed(user_id, course_id),
+        feature="task_suggestion",
     )
     parsed = _extract_json_object(raw)
     if not parsed or parsed.get("has_task") is not True:
@@ -885,6 +886,7 @@ async def convert_announcement_to_task(course_name: str, subject: Optional[str],
     raw = await _call_openrouter(
         ANNOUNCEMENT_TO_TASK_SYSTEM_PROMPT, user_text,
         can_send=lambda: _course_task_allowed(user_id, course_id),
+        feature="announcement_to_task",
     )
     parsed = _extract_json_object(raw)
     if not parsed:
@@ -911,7 +913,7 @@ async def summarize_course_text(course: str, title: Optional[str], body: str, us
         return None
     text = f"Course: {course}\n" + (f"Title: {title}\n" if title else "") + f"\n{body[:3500]}"
     raw = await _call_openrouter(SUMMARY_SYSTEM_PROMPT, text, temperature=0.2,
-                                 can_send=lambda: _course_task_allowed(user_id, course_id))
+                                 can_send=lambda: _course_task_allowed(user_id, course_id), feature="course_text_summary")
     summary = (raw or "").strip()
     return summary[:700] if summary else None
 
@@ -988,6 +990,7 @@ async def extract_task_from_text(text: str, user_id: Optional[int] = None) -> Op
     raw = await _call_openrouter(
         TASK_FROM_TEXT_SYSTEM_PROMPT, f"Today is {today_str}.\n\n{text}",
         can_send=lambda: personal_ai_allowed(user_id),
+        feature="task_from_text",
     )
     parsed = _extract_json_object(raw)
     if not parsed:
@@ -1025,6 +1028,7 @@ async def extract_exam_reminder_task(transcript: str, user_id: Optional[int] = N
     raw = await _call_openrouter(
         EXAM_REMINDER_TASK_SYSTEM_PROMPT, transcript,
         can_send=lambda: personal_ai_allowed(user_id),
+        feature="exam_reminder_task",
     )
     parsed = _extract_json_object(raw)
     if not parsed:

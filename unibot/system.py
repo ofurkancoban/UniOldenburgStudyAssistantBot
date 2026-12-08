@@ -52,7 +52,7 @@ from unibot.auth import (
     release_instance_lock,
 )
 from unibot.studip_api import get_studip_user_profile, list_courses
-from unibot.ai import check_gwdg_health, check_openrouter_health
+from unibot.ai import ai_usage_lines, check_gwdg_health, check_openrouter_health
 from unibot.weather import check_weather_health, load_weather_location
 from unibot.security_events import log_security_event
 
@@ -601,6 +601,9 @@ def _build_admin_overview_view() -> tuple[str, InlineKeyboardMarkup]:
         text += "<i>No activity records yet.</i>\n"
 
     text += _admin_health_block()
+    usage_lines = ai_usage_lines(days=7)
+    text += "\n🧮 <b>AI Usage (last 7 days):</b>\n"
+    text += "".join(f"• {html.escape(line)}\n" for line in usage_lines) if usage_lines else "<i>Nothing counted yet.</i>\n"
     text += "\n⚡ <b>Recent Activities:</b>\n"
     if stats["recent_activities"]:
         for a in stats["recent_activities"]:

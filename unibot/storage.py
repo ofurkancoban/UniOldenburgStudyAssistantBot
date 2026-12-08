@@ -1676,3 +1676,80 @@ def record_outfit_stat(name: str) -> None:
 def get_outfit_stats() -> dict:
     stats = load_general_cache().get("outfit_stats") or {}
     return stats if isinstance(stats, dict) else {}
+
+
+# ── AI usage (tokens per feature) ─────────────────────────────────────────────
+# Daily totals per feature and per provider, counts only (no user, no text):
+# {"YYYY-MM-DD": {"features": {feature: {"in", "out", "calls"}},
+#                 "providers": {provider: {"in", "out", "calls"}},
+#                 "speech": {"tts_calls", "tts_chars", "transcriptions"}}}
+AI_USAGE_KEY = "ai_token_usage"
+AI_USAGE_KEEP_DAYS = 35
+
+
+def _ai_usage_day(today=None) -> tuple:
+    today = today or datetime.now(TZ_BERLIN).date()
+    usage = load_general_cache().get(AI_USAGE_KEY)
+    usage = dict(usage) if isinstance(usage, dict) else {}
+    day = usage.get(today.isoformat())
+    return today, usage, dict(day) if isinstance(day, dict) else {}
+
+
+def _save_ai_usage_day(today, usage: dict, day: dict) -> None:
+    usage[today.isoformat()] = day
+    cutoff = (today - timedelta(days=AI_USAGE_KEEP_DAYS)).isoformat()
+    update_general_cache({AI_USAGE_KEY: {d: v for d, v in usage.items() if d >= cutoff}})
+
+
+def _add_counts(bucket: dict, name: str, counts: dict) -> None:
+    entry = dict(bucket.get(name) or {})
+    for key, value in counts.items():
+        entry[key] = int(entry.get(key) or 0) + int(value)
+    bucket[name] = entry
+
+
+def record_ai_usage(feature: str, provider: str, prompt_tokens: int, completion_tokens: int, today=None) -> None:
+    """Count one answered AI call: its prompt and completion tokens, for the
+    feature that asked and the provider that answered."""
+    today, usage, day = _ai_usage_day(today)
+    counts = {"in": max(0, int(prompt_tokens)), "out": max(0, int(completion_tokens)), "calls": 1}
+    for section, name in (("features", feature), ("providers", provider)):
+        bucket = dict(day.get(section) or {})
+        _add_counts(bucket, name, counts)
+        day[section] = bucket
+    _save_ai_usage_day(today, usage, day)
+
+
+def record_speech_usage(tts_chars: int = 0, transcriptions: int = 0, today=None) -> None:
+    """Count speech work, which is not billed in tokens: one synthesized voice
+    message and its characters, or one transcribed voice message."""
+    today, usage, day = _ai_usage_day(today)
+    speech = dict(day.get("speech") or {})
+    if tts_chars:
+        speech["tts_calls"] = int(speech.get("tts_calls") or 0) + 1
+        speech["tts_chars"] = int(speech.get("tts_chars") or 0) + int(tts_chars)
+    if transcriptions:
+        speech["transcriptions"] = int(speech.get("transcriptions") or 0) + int(transcriptions)
+    day["speech"] = speech
+    _save_ai_usage_day(today, usage, day)
+
+
+def ai_usage_summary(days: int = 1, today=None) -> dict:
+    """Totals of the last `days` days (today included):
+    {"features": {name: {"in", "out", "calls"}}, "providers": {...}, "speech": {...}}."""
+    today = today or datetime.now(TZ_BERLIN).date()
+    usage = load_general_cache().get(AI_USAGE_KEY)
+    usage = usage if isinstance(usage, dict) else {}
+    total: dict = {"features": {}, "providers": {}, "speech": {}}
+    for offset in range(days):
+        day = usage.get((today - timedelta(days=offset)).isoformat())
+        if not isinstance(day, dict):
+            continue
+        for section in ("features", "providers"):
+            for name, counts in (day.get(section) or {}).items():
+                if isinstance(counts, dict):
+                    _add_counts(total[section], name, {k: v for k, v in counts.items() if isinstance(v, int)})
+        for key, value in (day.get("speech") or {}).items():
+            if isinstance(value, int):
+                total["speech"][key] = total["speech"].get(key, 0) + value
+    return total

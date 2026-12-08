@@ -271,6 +271,7 @@ async def answer_question_with_context(question: str, context_data: str, name: O
     answer = await _call_openrouter(
         system_prompt, user_prompt, temperature=0.7,
         can_send=lambda: user_id is None or personal_ai_allowed(user_id),
+        feature="voice_answer",
     )
     return answer.strip() if answer else None
 
@@ -293,6 +294,7 @@ async def classify_voice_intent(transcript: str, user_id: Optional[int] = None) 
         raw = await _call_openrouter(
             CLASSIFY_INTENT_SYSTEM_PROMPT, transcript,
             can_send=lambda: user_id is None or personal_ai_allowed(user_id),
+            feature="voice_intent",
         )
         parsed = _extract_json_object(raw)
         if parsed and parsed.get("intent") in VOICE_INTENTS:

@@ -70,8 +70,13 @@ def _personal_ai_allowed(user_id: Optional[int]) -> bool:
 async def handle_file_audio_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle `file_audio_sum|<sid>` callback: extract text from the PDF/slide deck,
     generate a 1-minute spoken summary via LLM, and send it as a Telegram voice note."""
-    from unibot.morning import _try_send_voice
+    from unibot.morning import VOICE_DAILY_LIMIT, _try_send_voice, voice_limit_reached
     query = update.callback_query
+    if voice_limit_reached(query.from_user.id):
+        # checked before any download or AI call, so nothing is spent
+        await query.answer(f"🔇 You've used today's {VOICE_DAILY_LIMIT} voice messages. Audio summaries are "
+                           "available again tomorrow.", show_alert=True)
+        return
     await query.answer("Generating 1-min audio summary...")
 
     user_id = query.from_user.id
@@ -187,6 +192,7 @@ async def handle_file_audio_summary(update: Update, context: ContextTypes.DEFAUL
             timeout=35,
             reasoning=False,
             can_send=lambda: _personal_ai_allowed(user_id) and link_cache_owned_by(info, user_id),
+            feature="audio_summary",
         )
         if not script:
             await _stop_loading_animation(stop_evt, anim_task)

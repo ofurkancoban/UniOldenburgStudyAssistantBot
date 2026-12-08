@@ -33,6 +33,7 @@ from unibot.config import (
     LOG_FILE,
 )
 from unibot.diagnostics import daily_digest, traffic_snapshot
+from unibot.ai import ai_usage_digest_line
 from unibot.storage import (
     load_general_cache,
     personal_record,
@@ -563,6 +564,9 @@ async def _send_daily_digest(bot, report_date: str):
     outfit_line = outfit_digest_line()
     if outfit_line:
         lines.append(outfit_line)
+    usage_line = ai_usage_digest_line()
+    if usage_line:
+        lines.append(html.escape(usage_line))
     registry_line = course_registry.savings_line()
     if registry_line:
         lines.append(registry_line)

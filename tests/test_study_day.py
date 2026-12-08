@@ -611,7 +611,7 @@ class CampusLunchPickTests(unittest.TestCase):
         from unibot import mensa
         prompts = []
 
-        async def llm(system, user, temperature=0.9, can_send=None):
+        async def llm(system, user, temperature=0.9, can_send=None, feature=None):
             prompts.append(user)
             return '{"dish": "Chili sin carne", "reasoning": "Hearty and cheap."}'
         with mock.patch.object(mensa, "_fetch_speiseplan_html", mock.AsyncMock(return_value=WECHLOY_DAY_HTML)), \

@@ -108,7 +108,7 @@ class CancelledClassTests(unittest.TestCase):
     def test_ai_is_told_it_is_cancelled(self):
         prompts = []
 
-        async def call(system, user, temperature=None, can_send=None):
+        async def call(system, user, temperature=None, can_send=None, feature=None):
             prompts.append(user)
             return "ok"
 

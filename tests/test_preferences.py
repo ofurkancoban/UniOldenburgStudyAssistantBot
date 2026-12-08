@@ -141,7 +141,7 @@ class DailyLifeTests(unittest.TestCase):
         from unibot import mensa
         prompts = []
 
-        async def llm(system, user, temperature=0.9, can_send=None):
+        async def llm(system, user, temperature=0.9, can_send=None, feature=None):
             prompts.append(user)
             return '{"dish": "Pasta", "reasoning": "Cheap."}'
 

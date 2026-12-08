@@ -35,7 +35,10 @@ from unibot.config import (
 from unibot import db, state
 from unibot.auth import ACTIVE, current_user_id, is_user_admin, is_user_allowed, lifecycle_state
 from unibot.storage import (
+    ai_usage_summary,
     get_ai_personal_enabled,
+    record_ai_usage,
+    record_speech_usage,
     save_wardrobe_item_descriptions,
     shared_http,
     student_courses,
@@ -146,6 +149,7 @@ async def transcribe_voice_message(ogg_path: str, user_id: Optional[int] = None)
         raise RuntimeError("Personal AI use is off. Enable it under /settings → Privacy to use voice messages.")
     text = await transcribe_with_whisper(ogg_path, user_id=user_id)
     if text:
+        _count_speech(transcriptions=1)  # GWDG Whisper; the free fallback below costs nothing
         if user_id is not None and not personal_ai_allowed(user_id):
             raise RuntimeError("Personal AI use was turned off. The voice message was not sent for recognition.")
         return text
@@ -283,6 +287,84 @@ def _reset_seconds(value, default: int = 3600) -> int:
     return max(1, int(sum(float(n) * factor[u] for n, u in parts)))
 
 
+# ── AI usage accounting ───────────────────────────────────────────────────────
+# Both providers return the tokens of every answer ("usage"); they are counted
+# per feature, so the admin dashboard and the daily digest can say which
+# feature costs the most. Labels for the features that pass `feature=`.
+AI_FEATURE_LABELS = {
+    "audio_summary": "🎧 Audio summary",
+    "voice_answer": "💬 Spoken answers",
+    "voice_intent": "🎙️ Voice commands",
+    "outfit_pick": "👔 Outfit pick",
+    "wardrobe_tagging": "🏷️ Wardrobe tagging",
+    "wardrobe_description": "📝 Wardrobe descriptions",
+    "meal_pick": "🍽️ Meal pick",
+    "daily_plan_voice": "🌅 Daily plan narration",
+    "weekly_plan_voice": "📆 Weekly plan narration",
+    "task_suggestion": "✅ Task suggestions",
+    "announcement_to_task": "📢 Announcement to task",
+    "course_text_summary": "📰 Course text summary",
+    "task_from_text": "✍️ Task from text",
+    "exam_reminder_task": "📝 Exam reminder task",
+    "health_check": "🩺 Health checks",
+    "other": "❔ Other",
+}
+AI_PROVIDER_LABELS = {"gwdg": "GWDG", "openrouter": "OpenRouter"}
+
+
+def _count_tokens(feature: Optional[str], provider: str, data) -> None:
+    """Record the tokens of one answer; never fails the AI call itself."""
+    try:
+        usage = (data or {}).get("usage") or {}
+        record_ai_usage(feature or "other", provider,
+                        int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0))
+    except Exception:
+        logging.debug("AI usage not recorded", exc_info=True)
+
+
+def _count_speech(**counts) -> None:
+    try:
+        record_speech_usage(**counts)
+    except Exception:
+        logging.debug("Speech usage not recorded", exc_info=True)
+
+
+def _tokens(n: int) -> str:
+    return f"{n / 1_000_000:.1f}M" if n >= 1_000_000 else f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+def ai_usage_lines(days: int = 1, limit: int = 5, today=None) -> list[str]:
+    """Plain lines: total tokens by provider, the features that used the most
+    (with their share and calls), and speech work. [] when nothing was counted."""
+    summary = ai_usage_summary(days, today)
+    features = summary["features"]
+    total = sum(c.get("in", 0) + c.get("out", 0) for c in features.values())
+    speech = summary["speech"]
+    if not features and not speech:
+        return []
+    providers = ", ".join(
+        f"{AI_PROVIDER_LABELS.get(name, name)} {_tokens(c.get('in', 0) + c.get('out', 0))}"
+        for name, c in sorted(summary["providers"].items(), key=lambda kv: -(kv[1].get("in", 0) + kv[1].get("out", 0))))
+    lines = [f"Total: {_tokens(total)} tokens" + (f" ({providers})" if providers else "")]
+    ranked = sorted(features.items(), key=lambda kv: -(kv[1].get("in", 0) + kv[1].get("out", 0)))
+    for name, c in ranked[:limit]:
+        used = c.get("in", 0) + c.get("out", 0)
+        share = f" ({round(100 * used / total)}%)" if total else ""
+        lines.append(f"{AI_FEATURE_LABELS.get(name, name)}: {_tokens(used)}{share}, {c.get('calls', 0)} calls")
+    if speech.get("tts_calls") or speech.get("transcriptions"):
+        lines.append(f"🔊 Speech: {speech.get('tts_calls', 0)} voice messages ({_tokens(speech.get('tts_chars', 0))} characters), "
+                     f"{speech.get('transcriptions', 0)} transcriptions")
+    return lines
+
+
+def ai_usage_digest_line(today=None) -> Optional[str]:
+    """The daily digest's line: yesterday's AI usage (a full day; the digest
+    goes out in the morning). None when nothing was counted."""
+    yesterday = (today or datetime.now(TZ_BERLIN).date()) - timedelta(days=1)
+    lines = ai_usage_lines(days=1, limit=3, today=yesterday)
+    return f"🧮 AI usage yesterday: {'; '.join(lines)}" if lines else None
+
+
 async def _post_gwdg_chat(session, body: dict, timeout: float,
                           can_send: Optional[Callable[[], bool]] = None) -> tuple:
     """(status, json body or None, headers) of one GWDG chat request."""
@@ -302,10 +384,12 @@ async def _post_gwdg_chat(session, body: dict, timeout: float,
 
 async def _call_gwdg_chat(messages: list, model: str, temperature: float = 0,
                           timeout: float = 15,
-                          can_send: Optional[Callable[[], bool]] = None) -> Optional[str]:
+                          can_send: Optional[Callable[[], bool]] = None,
+                          feature: Optional[str] = None) -> Optional[str]:
     """One chat completion on GWDG's OpenAI-compatible API. Returns the
     assistant text, or None if unconfigured, rate limited or failed, so the
-    caller can fall back to another provider."""
+    caller can fall back to another provider. Its tokens are counted for
+    `feature` (see AI_FEATURE_LABELS)."""
     if ((can_send is not None and not can_send()) or not GWDG_API_KEY
             or time.monotonic() < state._gwdg_blocked_until):
         return None
@@ -329,6 +413,7 @@ async def _call_gwdg_chat(messages: list, model: str, temperature: float = 0,
             if status != 200:
                 logging.warning("GWDG call failed: HTTP %s", status)
                 return None
+            _count_tokens(feature, "gwdg", data)
             text = data["choices"][0]["message"]["content"] or ""
             return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip() or None
     except Exception as e:
@@ -434,9 +519,10 @@ def use_ai_budget(user_id=None) -> bool:
 async def _call_openrouter(system_prompt: str, user_text: str, temperature: float = 0,
                            timeout: Optional[float] = None, reasoning: bool = True,
                            model: Optional[str] = None, gwdg_model: Optional[str] = None,
-                           can_send: Optional[Callable[[], bool]] = None) -> Optional[str]:
+                           can_send: Optional[Callable[[], bool]] = None,
+                           feature: Optional[str] = None) -> Optional[str]:
     """One text completion: GWDG (GWDG_TEXT_MODEL) first, OpenRouter if that
-    fails. Retried and with a longer timeout while _ai_patience is set. An
+    fails. Tokens are counted for `feature`. Retried and with a longer timeout while _ai_patience is set. An
     explicit timeout always wins. `gwdg_model` overrides GWDG_TEXT_MODEL;
     `reasoning` and `model` only apply to the OpenRouter call."""
     if (can_send is not None and not can_send()) or not use_ai_budget():
@@ -453,14 +539,14 @@ async def _call_openrouter(system_prompt: str, user_text: str, temperature: floa
             return None
         result = await _call_gwdg_chat(
             messages, gwdg_model or GWDG_TEXT_MODEL, temperature, gwdg_timeout,
-            can_send=can_send,
+            can_send=can_send, feature=feature,
         )
         if result is None:
             if can_send is not None and not can_send():
                 return None
             result = await _call_openrouter_once(
                 system_prompt, user_text, temperature, timeout, reasoning, model,
-                can_send=can_send,
+                can_send=can_send, feature=feature,
             )
         if result is not None:
             if can_send is not None and not can_send():
@@ -475,7 +561,8 @@ async def _call_openrouter(system_prompt: str, user_text: str, temperature: floa
 async def _call_openrouter_once(system_prompt: str, user_text: str, temperature: float = 0,
                                 timeout: float = 15, reasoning: bool = True,
                                 model: Optional[str] = None,
-                                can_send: Optional[Callable[[], bool]] = None) -> Optional[str]:
+                                can_send: Optional[Callable[[], bool]] = None,
+                                feature: Optional[str] = None) -> Optional[str]:
     """POST one chat completion to OpenRouter's free tier and return the raw
     assistant text, or None on any failure (missing key, network error,
     timeout, non-2xx response). Callers must treat None as "couldn't
@@ -519,6 +606,7 @@ async def _call_openrouter_once(system_prompt: str, user_text: str, temperature:
                     logging.warning("OpenRouter call failed: HTTP %s", resp.status)
                     return None
                 data = await resp.json()
+                _count_tokens(feature, "openrouter", data)
                 return data["choices"][0]["message"]["content"]
     except Exception as e:
         logging.warning("OpenRouter call failed: %s: %s", type(e).__name__, e)
@@ -546,6 +634,7 @@ async def synthesize_speech(text: str, can_send: Optional[Callable[[], bool]] = 
             return None
         result = await _synthesize_speech_once(text, timeout, can_send=can_send)
         if result is not None:
+            _count_speech(tts_chars=len(text))
             if can_send is not None and not can_send():
                 return None
             return result
@@ -736,7 +825,7 @@ async def check_openrouter_health(live: bool = False) -> tuple[bool, str]:
     if not live:
         return True, "Key configured"
     try:
-        result = await _call_openrouter("Reply with exactly one word: OK", "ping", temperature=0)
+        result = await _call_openrouter("Reply with exactly one word: OK", "ping", temperature=0, feature="health_check")
         if result and "OK" in result.upper():
             return True, "OK"
         return False, f"Unexpected response: {result!r}"
@@ -753,7 +842,8 @@ async def check_gwdg_health(live: bool = False) -> tuple[bool, str]:
     if not GWDG_API_KEY:
         return True, "Not configured (optional)"
     if live:
-        result = await _call_gwdg_chat([{"role": "user", "content": "Reply with exactly one word: OK"}], GWDG_TEXT_MODEL, timeout=20)
+        result = await _call_gwdg_chat([{"role": "user", "content": "Reply with exactly one word: OK"}], GWDG_TEXT_MODEL, timeout=20,
+                                       feature="health_check")
         if not result:
             return False, "No answer, OpenRouter/Cloudflare fallbacks in use"
     quota = " · ".join(f"{remaining}/{limit} left {'today' if window == 'day' else 'this month'}" for window, (remaining, limit) in _gwdg_quota.items())
