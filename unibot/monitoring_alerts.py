@@ -106,7 +106,7 @@ def _full_file_sender(it: dict, text: str, keyboard, downloader_uid: Optional[in
                 if (not is_user_allowed(downloader_uid) or lifecycle_state(downloader_uid) != ACTIVE
                         or not has_course_access(downloader_uid, it.get("cid"))):
                     raise RuntimeError("designated downloader is no longer active")
-                session = get_user_session(downloader_uid) or state.global_session
+                session = get_user_session(downloader_uid)  # a verified member of the course
                 if session is None:
                     raise RuntimeError("no session")
                 file_url = _normalize_url(it["url"])

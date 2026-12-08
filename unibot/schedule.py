@@ -49,7 +49,7 @@ from unibot.formatting import (
     clean_course_title,
 )
 from unibot.telegram_ui import _delete_status_message, _show_typing, _start_loading_animation, _stop_loading_animation
-from unibot.auth import ACTIVE, acting_as, current_user_id, get_user_session, is_user_allowed, lifecycle_state, login_studip, signed_in_accounts
+from unibot.auth import ACTIVE, acting_as, current_user_id, get_user_session, is_user_allowed, lifecycle_state, login_studip, personal_session, signed_in_accounts
 from unibot.studip_api import (
     BASE_URL,
     _api_berlin,
@@ -221,8 +221,7 @@ async def _check_calendar_reminders(bot, chat_id, silent: bool = False):
     """Check for upcoming classes and send reminders 30 minutes before."""
     if not is_user_allowed(chat_id) or lifecycle_state(chat_id) != ACTIVE:
         return
-    user_session = get_user_session(chat_id)
-    session = user_session or state.global_session
+    session = personal_session(chat_id)
     reminders = None
     updated = False
     delivery_ok = True
@@ -1395,9 +1394,8 @@ async def handle_calendar_week(update: Update, context: ContextTypes.DEFAULT_TYP
         user_id = query.from_user.id
         status_msg = await query.edit_message_text("⏳ Loading schedule...")
         await _show_typing(query)
+        session = personal_session(user_id)
         stop_evt, anim_task = _start_loading_animation(status_msg, "Loading schedule...")
-        user_session = get_user_session(user_id)
-        session = user_session or state.global_session
         try:
             events = await get_calendar_events(session=session, week_start=week_start, user_id=user_id)
         finally:
@@ -1420,9 +1418,8 @@ async def handle_calendar_today(update: Update, context: ContextTypes.DEFAULT_TY
     try:
         status_msg = await query.edit_message_text("📅 Fetching today's events...")
         await _show_typing(query)
+        session = personal_session(user_id)
         stop_evt, anim_task = _start_loading_animation(status_msg, "Fetching today's events...")
-        user_session = get_user_session(user_id)
-        session = user_session or state.global_session
         today = berlin_now().date()
         week_start = today - timedelta(days=today.weekday())
         try:
@@ -1447,9 +1444,8 @@ async def handle_calendar_weekly(update: Update, context: ContextTypes.DEFAULT_T
     try:
         status_msg = await query.edit_message_text("🗓️ Fetching weekly schedule...")
         await _show_typing(query)
+        session = personal_session(user_id)
         stop_evt, anim_task = _start_loading_animation(status_msg, "Fetching weekly schedule...")
-        user_session = get_user_session(user_id)
-        session = user_session or state.global_session
         today = berlin_now().date()
         week_start = today - timedelta(days=today.weekday())
         try:
@@ -1539,9 +1535,8 @@ async def handle_calendar_timetable(update: Update, context: ContextTypes.DEFAUL
     try:
         status_msg = await query.edit_message_text("🗓️ Loading semester timetable...")
         await _show_typing(query)
+        session = personal_session(user_id)
         stop_evt, anim_task = _start_loading_animation(status_msg, "Loading semester timetable...")
-        user_session = get_user_session(user_id)
-        session = user_session or state.global_session
         try:
             text = await build_timetable_text(session=session, user_id=user_id)
         finally:
@@ -1569,9 +1564,8 @@ async def timetable_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     status_msg = await update.message.reply_text("🗓️ Loading semester timetable...", disable_notification=True)
     stop_evt, anim_task = _start_loading_animation(status_msg, "Loading semester timetable...")
-    user_session = get_user_session(user.id)
-    session = user_session or state.global_session
     try:
+        session = personal_session(user.id)
         text = await build_timetable_text(session=session, user_id=user.id)
     except Exception as e:
         logging.error("timetable_command error: %s", e)
@@ -1737,8 +1731,7 @@ async def handle_activity_stream(update: Update, context: ContextTypes.DEFAULT_T
     activity_filter = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
 
     try:
-        user_session = get_user_session(user_id)
-        session = user_session or state.global_session
+        session = personal_session(user_id)
         text, markup = await build_activity_stream_text(activity_filter=activity_filter, limit=10, user_id=user_id, session=session)
         await query.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
     except Exception as e:
@@ -1755,9 +1748,8 @@ async def activity_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     status_msg = await update.message.reply_text("⚡ Loading Stud.IP activity stream...", disable_notification=True)
     stop_evt, anim_task = _start_loading_animation(status_msg, "Loading Stud.IP activity stream...")
-    user_session = get_user_session(user.id)
-    session = user_session or state.global_session
     try:
+        session = personal_session(user.id)
         text, markup = await build_activity_stream_text(activity_filter=None, limit=10, user_id=user.id, session=session)
     except Exception as e:
         logging.error("activity_command error: %s", e)

@@ -85,7 +85,7 @@ class SemesterIconTests(unittest.TestCase):
         sender = mock.MagicMock(from_user=types.SimpleNamespace(id=9303))
         session = mock.MagicMock()
         session.is_logged_in = mock.AsyncMock(return_value=True)
-        with mock.patch.object(menus, "get_user_session", return_value=session), \
+        with mock.patch.object(menus, "personal_session", return_value=session), \
                 mock.patch.object(menus, "get_semester_options", mock.AsyncMock(return_value=OPTIONS[5:7])), \
                 mock.patch.object(menus, "_reply_or_edit", reply):
             asyncio.run(menus._show_semester_picker(sender, "files_sem", "Pick"))

@@ -105,6 +105,44 @@ class ScopedSessionTests(unittest.TestCase):
         with mock.patch.object(auth, "get_user_session", lambda uid: sentinel if uid == 5 else None):
             self.assertIs(auth.personal_session(5), sentinel)
 
+    def test_personal_session_refuses_another_accounts_session(self):
+        from unibot import auth
+        foreign = mock.MagicMock(user_id=1)  # e.g. an admin's watcher session
+        with mock.patch.object(auth, "get_user_session", lambda uid: foreign):
+            with self.assertRaises(PermissionError):
+                auth.personal_session(5)
+        with mock.patch.object(auth, "get_user_session", lambda uid: None):
+            with self.assertRaises(PermissionError):
+                auth.personal_session(5)
+        own = mock.MagicMock(user_id=5)
+        with mock.patch.object(auth, "get_user_session", lambda uid: own):
+            self.assertIs(auth.personal_session(5), own)
+
+    def test_no_student_path_falls_back_to_the_watcher_session(self):
+        # A student without a session must never be served with the watcher
+        # (an administrator's Stud.IP account).
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for name in ("schedule", "menus", "study_plan", "monitoring_alerts"):
+            with open(os.path.join(root, "unibot", f"{name}.py"), encoding="utf-8") as fh:
+                self.assertNotIn("or state.global_session", fh.read(), name)
+
+    def test_activity_stream_never_uses_another_accounts_session(self):
+        from unibot import auth, schedule
+        foreign = mock.MagicMock(user_id=1)
+        message = mock.MagicMock()
+        message.reply_text = mock.AsyncMock()
+        update = mock.MagicMock()
+        update.effective_user.id = 5
+        update.message = message
+        fetch = mock.AsyncMock(return_value=[])
+        with mock.patch.object(schedule, "is_user_allowed", return_value=True), \
+                mock.patch.object(auth, "get_user_session", lambda uid: foreign), \
+                mock.patch.object(schedule, "_start_loading_animation", return_value=(None, None)), \
+                mock.patch.object(schedule, "_stop_loading_animation", mock.AsyncMock()), \
+                mock.patch.object(schedule, "fetch_activity_stream_api", fetch):
+            run_handler(schedule.activity_command, update, mock.MagicMock())
+        fetch.assert_not_awaited()
+
     def test_documents_use_the_tapping_students_session(self):
         from unibot import exams
         used = []

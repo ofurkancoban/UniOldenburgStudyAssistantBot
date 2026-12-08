@@ -895,7 +895,12 @@ def personal_session(user_id: Optional[int]) -> StudIPSession:
     own session: there is no fallback to the watcher or an admin account."""
     if not isinstance(user_id, int) or isinstance(user_id, bool):
         raise ValueError("personal data needs an explicit user id")
-    return get_user_session(user_id)
+    sess = get_user_session(user_id)
+    owner = getattr(sess, "user_id", None)
+    if sess is None or (owner is not None and owner != user_id):
+        # never hand one student (or an admin's watcher account) to another
+        raise PermissionError("the Stud.IP session found belongs to another account")
+    return sess
 
 
 async def login_studip(notify=None, user_id: Optional[int] = None):

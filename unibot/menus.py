@@ -62,6 +62,7 @@ from unibot.auth import (
     _perform_logout,
     _send_login_prompt,
     get_user_session,
+    personal_session,
     has_stored_login,
     is_user_admin,
     is_user_allowed,
@@ -327,8 +328,7 @@ async def _show_semester_picker(sender, callback_prefix: str, prompt: str):
     elif hasattr(sender, "effective_user") and sender.effective_user:
         uid = sender.effective_user.id
     try:
-        user_sess = get_user_session(uid) if uid else None
-        session = user_sess or state.global_session
+        session = personal_session(uid) if uid else None
         if not session or not await session.is_logged_in():
             session = await login_studip(user_id=uid)
         semesters = await get_semester_options(session)
@@ -1471,8 +1471,7 @@ async def handle_reply_buttons(update: Update, context: ContextTypes.DEFAULT_TYP
                 logging.info("📅 Fetching today's schedule...")
                 today = berlin_now().date()
                 week_start = today - timedelta(days=today.weekday())
-                user_sess = get_user_session(user_id)
-                session = user_sess or state.global_session
+                session = personal_session(user_id)
                 events = await get_calendar_events(session=session, week_start=week_start, user_id=user_id)
                 await send_daily_calendar(sender, events, today, week_start)
             elif data[0] == "tasks":

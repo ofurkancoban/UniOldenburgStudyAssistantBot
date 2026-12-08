@@ -704,7 +704,9 @@ async def collect_course_topics(session, user_id: Optional[int] = None) -> dict:
     cache = load_study_plan_cache()
     semaphore = asyncio.Semaphore(3)
 
-    active_session = session or state.global_session
+    # Background work without a student may read with the watcher session; a
+    # student's request only ever uses that student's own session.
+    active_session = session if session is not None else (state.global_session if user_id is None else None)
     if active_session is None:
         return {}
 
@@ -984,7 +986,7 @@ async def collect_course_workload(session, cids: list) -> dict:
     """Measure every schedulable file of the given courses (downloads only
     new/changed files; videos are never downloaded, only their size is
     used) and return {cid: {rel_path: entry}} for them."""
-    http = session or state.global_session  # downloads use the caller's session
+    http = session  # downloads use the caller's own session, never the watcher's
     if http is None:
         return {}
     cache = load_workload_cache()
