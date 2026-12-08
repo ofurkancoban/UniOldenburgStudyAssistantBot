@@ -225,8 +225,20 @@ const discoveredGroups = new Map(); // groupId -> { name, lastSeen }
 // Tracks whether a "🔴 disconnected" alert is currently outstanding, so the
 // matching "🟢 reconnected" only fires after a real outage (not on the very
 // first startup) and repeated close events while already down don't spam a
-// fresh alert each time.
-let disconnectAlertPending = false;
+// fresh alert each time. Kept in a file as well: a restart (every deploy)
+// during an outage used to forget the alert, so recovery was never announced.
+const DISCONNECT_ALERT_FILE = 'disconnect_alert_pending';
+let disconnectAlertPending = fs.existsSync(DISCONNECT_ALERT_FILE);
+
+function setDisconnectAlertPending(pending) {
+    disconnectAlertPending = pending;
+    try {
+        if (pending) fs.writeFileSync(DISCONNECT_ALERT_FILE, new Date().toISOString());
+        else fs.rmSync(DISCONNECT_ALERT_FILE, { force: true });
+    } catch (err) {
+        console.warn('Could not record the disconnect alert state:', err?.message || err);
+    }
+}
 
 // (Re)creates the socket and attaches all event listeners. Baileys has no
 // destroy+reinitialize pair like whatsapp-web.js did - "reconnecting" here
@@ -311,7 +323,7 @@ async function _connectToWhatsApp() {
                 isConflictPaused = false;
                 console.log('WhatsApp connection confirmed stable (30s+ uninterrupted).');
                 if (disconnectAlertPending) {
-                    disconnectAlertPending = false;
+                    setDisconnectAlertPending(false);
                     sendTextToTelegram('🟢 WhatsApp reconnected - forwarding is back up.', TEST_MESSAGE_KEYBOARD);
                 }
             }, 30000);
@@ -377,7 +389,7 @@ async function _connectToWhatsApp() {
             // duplicate reconnect attempts if 'close' fires more than once
             // while already down.
             if (!disconnectAlertPending) {
-                disconnectAlertPending = true;
+                setDisconnectAlertPending(true);
                 sendTextToTelegram(`🔴 WhatsApp disconnected (${reasonText}) - attempting to reconnect automatically. Forwarding won't work until this recovers.`);
             }
 
