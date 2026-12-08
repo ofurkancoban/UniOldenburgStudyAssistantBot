@@ -2,7 +2,7 @@ import dotenvModule from 'dotenv';
 dotenvModule.config({ path: '../.env' });
 
 import express from 'express';
-import makeWASocket, { DisconnectReason, jidNormalizedUser } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason, fetchLatestWaWebVersion, jidNormalizedUser } from '@whiskeysockets/baileys';
 import { pino } from 'pino';
 import qrcode from 'qrcode';
 import FormData from 'form-data';
@@ -243,13 +243,37 @@ function connectToWhatsApp() {
     return tracked;
 }
 
+// WhatsApp refuses a web client version that is too old with a bare
+// "Connection Failure", and the version bundled with Baileys goes stale (in
+// December 2026 every reconnect failed this way). Ask web.whatsapp.com for
+// the current one on each connect; when that fails, use the newest of this
+// known good version and the bundled one.
+const FALLBACK_WA_WEB_VERSION = [2, 3000, 1057960679];
+
+async function currentWaWebVersion() {
+    let fetched = null;
+    try {
+        const latest = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10000) });
+        if (latest.isLatest) fetched = latest.version;
+        else console.warn('Could not fetch the current WhatsApp Web version:', latest.error?.message || 'unknown error');
+    } catch (err) {
+        console.warn('Could not fetch the current WhatsApp Web version:', err?.message || err);
+    }
+    const candidates = [fetched, FALLBACK_WA_WEB_VERSION].filter(Boolean);
+    return candidates.reduce((best, v) => (v[2] > best[2] ? v : best));
+}
+
 async function _connectToWhatsApp() {
     const authState = await useResilientAuthState(AUTH_DIR, { onAlert: (text) => sendTextToTelegram(text) });
     flushAuthWrites = authState.flushWrites;
     const { state, saveCreds } = authState;
 
+    const version = await currentWaWebVersion();
+    console.log(`Connecting to WhatsApp as web client ${version.join('.')}`);
+
     sock = makeWASocket({
         auth: state,
+        version,
         logger: pino({ level: 'silent' }),
     });
 
@@ -331,7 +355,7 @@ async function _connectToWhatsApp() {
                 return;
             }
 
-            console.log('WhatsApp client disconnected:', reasonText);
+            console.log(`WhatsApp client disconnected: ${reasonText} (status ${statusCode ?? 'none'})`);
 
             if (isConflict) {
                 consecutiveConflictCount += 1;
