@@ -2,7 +2,8 @@
 buttons, one tap per change.
 
 Callbacks: settings, settings|<page>, settings|cycle|<key>, settings|flip|<key>,
-settings|sec|<section>, settings|mt|<earlier|later|off|on>, settings|qh|<preset>.
+settings|sec|<section>, settings|mt|<earlier|later|off|on>, settings|qh|<preset>,
+settings|home (asks for a home address or stop), settings|homeoff.
 """
 
 import html
@@ -11,9 +12,19 @@ import logging
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
+from unibot import commute
 from unibot import preferences as prefs
 from unibot.auth import is_user_admin, is_user_allowed
 from unibot.storage import get_travel_mode, rebuild_watched_courses, set_travel_mode
+from unibot.telegram_ui import user_data
+
+HOME_PROMPT = (
+    "🏠 <b>Where do you leave from?</b>\n\n"
+    "Send a street address (\"Lindenstraße 12, Oldenburg\") or just the name of your nearest bus stop "
+    "(\"Lappan\") if you'd rather not share your address.\n\n"
+    "<i>OpenStreetMap turns it into a map position, which is stored encrypted. VBN's journey planner only "
+    "gets that position rounded to about 100 m. /cancel to stop.</i>"
+)
 
 QUIET_PRESETS = {
     "off": None,
@@ -92,18 +103,28 @@ def life_view(user_id: int) -> tuple:
     text = (
         "🏫 <b>Daily life</b>\n\n"
         f"🏫 Home campus: {prefs.CAMPUS_ANCHORS[p['campus_anchor']]}\n"
-        "<i>Used for the mensa when your classes don't say where you are.</i>\n"
+        "<i>Used for the mensa and the leave-home alert when your classes don't say where you are.</i>\n"
         f"🍽️ Diet: {prefs.DIETS[p['diet']]}\n"
         "<i>The lunch pick in the morning summary and \"What should I eat?\" only show what fits.</i>\n"
         f"🚲 Between campuses: {'Bike (bus when it rains)' if travel == 'bike' else 'Bus'}"
         + (f"\n👔 Outfit suggestion: {_onoff(p['outfit'])}" if admin else "")
     )
+    home = commute.home_place(user_id) if commute.available() else None
+    if commute.available():
+        text += (f"\n🏠 Leave-home alert: {html.escape(home['label']) if home else 'off (no home set)'}\n"
+                 f"<i>With a home address or your nearest bus stop, a message comes {commute.LEAVE_ALERT_MINUTES} "
+                 "minutes before you must leave for your first class, with the VBN connection.</i>")
     rows = [
         [InlineKeyboardButton("🏫 Change campus", callback_data="settings|cycle|campus_anchor")],
         [InlineKeyboardButton("🍽️ Change diet", callback_data="settings|cycle|diet")],
         [InlineKeyboardButton("🚌 Switch to bus" if travel == "bike" else "🚲 Switch to bike",
                               callback_data="settings|travel")],
     ]
+    if commute.available():
+        rows.append([InlineKeyboardButton("🏠 Change home" if home else "🏠 Set home address or stop",
+                                          callback_data="settings|home")])
+        if home:
+            rows.append([InlineKeyboardButton("🗑️ Remove home (alert off)", callback_data="settings|homeoff")])
     if admin:
         rows.append([InlineKeyboardButton(f"👔 Outfit suggestion: {_onoff(p['outfit'])}", callback_data="settings|flip|outfit")])
     rows.append(_back())
@@ -190,6 +211,9 @@ def apply_action(user_id: int, parts: list) -> str:
     if action == "travel":
         set_travel_mode(user_id, "bus" if get_travel_mode(user_id) == "bike" else "bike")
         return "life"
+    if action == "homeoff":
+        commute.clear_home_place(user_id)
+        return "life"
     if action == "sec" and arg in prefs.MORNING_SECTIONS:
         sections = dict(prefs.get_pref(user_id, "morning_sections"))
         sections[arg] = not sections[arg]
@@ -225,6 +249,13 @@ async def handle_settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.answer("Not authorized.")
         return
     parts = (query.data or "").split("|")
+    if parts[1:2] == ["home"]:
+        await query.answer()
+        if not commute.available():
+            return
+        user_data(context)["pending_step"] = "home_place"
+        await query.message.reply_text(HOME_PROMPT, parse_mode="HTML")
+        return
     try:
         page = apply_action(user_id, parts)
     except ValueError as e:

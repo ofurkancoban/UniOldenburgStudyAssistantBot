@@ -210,6 +210,11 @@ OPENROUTER_TTS_VOICE = os.getenv("OPENROUTER_TTS_VOICE", "")  # fish-audio/s2.1-
 # sometimes stalls for 15-30 s, so it only gets the outfit pick, which can
 # wait that long.
 GWDG_API_KEY = os.getenv("GWDG_API_KEY", "")
+
+# VBN's journey planner (OpenTripPlanner) for the leave-home alert. The key
+# is free: ask api@vbn.de. VBN serves this API over plain HTTP only.
+VBN_API_KEY = os.getenv("VBN_API_KEY", "").strip()
+VBN_OTP_URL = os.getenv("VBN_OTP_URL", "http://gtfsr.vbn.de/api/routers/connect/plan").strip()
 GWDG_API_URL = os.getenv("GWDG_API_URL", "https://chat-ai.academiccloud.de/v1")
 GWDG_TEXT_MODEL = os.getenv("GWDG_TEXT_MODEL", "gemma-4-31b-it")
 GWDG_IMAGE_EDIT_SERVICE = os.getenv("GWDG_IMAGE_EDIT_SERVICE", "image-edit-2511")

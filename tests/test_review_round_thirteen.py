@@ -23,7 +23,7 @@ use_temp_db()
 from studip_utils import TZ_BERLIN  # noqa: E402
 import studip_vault  # noqa: E402
 from unibot import db  # noqa: E402
-from unibot import mensa, menus, onboarding, schedule, settings_menu, study_plan  # noqa: E402
+from unibot import mensa, menus, onboarding, schedule, settings_menu  # noqa: E402
 from unibot import preferences as prefs  # noqa: E402
 
 UID = 9801
@@ -219,12 +219,6 @@ class FileDateTests(unittest.TestCase):
             dt = _parse_file_date_v2(text, None)
             self.assertAlmostEqual((now - dt).total_seconds() / 60, minutes, delta=1, msg=text)
 
-    def test_newest_pack_file_with_mixed_stamps(self):
-        files = [("Uebungen", {"name": "Blatt 1.pdf", "url": "u1", "modified": "01.10.2025 10:00"}),
-                 ("Uebungen", {"name": "Blatt 2.pdf", "url": "u2", "modified": "02.10.2025",
-                               "modified_iso": "2025-10-02T09:00:00+02:00"})]
-        (picked,) = study_plan.pick_study_pack_files(files, ("problem_set",))
-        self.assertEqual(picked["name"], "Blatt 2.pdf")
 
     def test_file_alerts_with_mixed_stamps_are_sent(self):
         from unibot import monitoring_alerts

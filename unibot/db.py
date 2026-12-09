@@ -588,13 +588,23 @@ def upsert_user(
         return user
 
 
-def update_user_activity(telegram_id: int, action: Optional[str] = None) -> None:
+def update_user_activity(telegram_id: int, action: Optional[str] = None,
+                         username: Optional[str] = None, full_name: Optional[str] = None) -> None:
+    """Count one interaction. When Telegram sent the user's names, keep the
+    stored ones current (accounts added from the environment never had any,
+    and people rename themselves), so the admin dashboard can show them."""
     now = time.time()
     with _lock:
         _connection().execute(
             "UPDATE users SET last_active_at = ?, interaction_count = interaction_count + 1 WHERE telegram_id = ?",
             (now, telegram_id),
         )
+        if username or full_name:
+            _connection().execute(
+                "UPDATE users SET username = ?, full_name = ? "
+                "WHERE telegram_id = ? AND (username IS NOT ? OR full_name IS NOT ?)",
+                (username or None, full_name or None, telegram_id, username or None, full_name or None),
+            )
         if action:
             _connection().execute(
                 "INSERT INTO user_activity (telegram_id, action, created_at) VALUES (?, ?, ?)",
@@ -749,6 +759,7 @@ def redeem_invite_token(code: str, telegram_id: int, full_name: Optional[str] = 
             "INSERT OR IGNORE INTO invite_redemptions (code, telegram_id, used_at) VALUES (?, ?, ?)",
             (clean_code, telegram_id, now),
         )
+        _deleted_accounts.discard(int(telegram_id))  # a new invite after an account deletion
         upsert_user(
             telegram_id=telegram_id,
             role="user",
@@ -1418,14 +1429,46 @@ def get_lifecycle(telegram_id: int) -> dict:
     return {"state": row[0] or "active", "reason": row[1], "changed_at": row[2]}
 
 
+# Accounts an administrator deleted in this process. Work that was still
+# running for one must not create its account row again (set_lifecycle);
+# a new invite takes it off. Running work ends with the process, so the set
+# does not need to outlive it.
+_deleted_accounts: set[int] = set()
+
+
+def delete_account(telegram_id: int) -> None:
+    """An administrator's account deletion: the account row and every row
+    that names the student, private records and tasks included. The person
+    is a stranger to the bot afterwards and can join again with a new
+    invite code."""
+    uid = _require_uid(telegram_id)
+    with _transaction() as conn:
+        for table, column in (("users", "telegram_id"), ("user_credentials", "user_id"),
+                              ("user_private_data", "user_id"), ("user_activity", "telegram_id"),
+                              ("user_courses", "user_id"), ("course_access_revocations", "user_id"),
+                              ("invite_redemptions", "telegram_id")):
+            conn.execute(f"DELETE FROM {table} WHERE {column} = ?", (uid,))
+        conn.execute("UPDATE global_courses SET scanner_uid = NULL WHERE scanner_uid = ?", (uid,))
+        conn.execute("UPDATE invite_tokens SET used_by = NULL WHERE used_by = ?", (uid,))
+        conn.execute("UPDATE invite_tokens SET created_by = 0 WHERE created_by = ?", (uid,))
+        _deleted_accounts.add(uid)
+        # work still running for the account must not deliver or write
+        _private_write_generation[uid] = _private_write_generation.get(uid, 0) + 1
+
+
 def set_lifecycle(telegram_id: int, lifecycle: str, reason: Optional[str] = None) -> bool:
-    """Move a user to a lifecycle state; True when the state changed."""
+    """Move a user to a lifecycle state; True when the state changed.
+    An account an administrator deleted is never created again here (work
+    still running for it may report a state): only a new invite brings it
+    back."""
     if lifecycle not in LIFECYCLE_STATES:
         raise ValueError(f"unknown lifecycle state {lifecycle!r}")
     with _lock:
         conn = _connection()
         row = conn.execute("SELECT lifecycle FROM users WHERE telegram_id = ?", (telegram_id,)).fetchone()
         if row is None:
+            if int(telegram_id) in _deleted_accounts:
+                return False
             now = time.time()
             conn.execute(
                 "INSERT INTO users (telegram_id, role, is_active, created_at, last_active_at, lifecycle, "

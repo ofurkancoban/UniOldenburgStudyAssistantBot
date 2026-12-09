@@ -214,28 +214,40 @@ async def delete_personal_data(user_id: int) -> dict:
         return await _delete_personal_data_locked(uid)
 
 
-async def _delete_personal_data_locked(user_id: int) -> dict:
+async def delete_account(user_id: int) -> dict:
+    """An administrator's deletion of a student: everything the student's
+    own deletion removes, their tasks and their account as well. They can
+    join again with a new invite code."""
+    uid = int(user_id)
+    lock = _manual_check_locks.setdefault(uid, asyncio.Lock())
+    async with lock:
+        return await _delete_personal_data_locked(uid, whole_account=True)
+
+
+async def _delete_personal_data_locked(user_id: int, whole_account: bool = False) -> dict:
     # Fired reminders are kept as callback actions after they leave the normal
     # task list. Restore them before deletion invalidates private writes, since
     # the user explicitly keeps tasks when the rest of their data is removed.
-    with acting_as(user_id):
-        restore_pending_reminder_tasks(user_id)
+    if not whole_account:
+        with acting_as(user_id):
+            restore_pending_reminder_tasks(user_id)
     db.begin_private_deletion(user_id)
     try:
-        return await _delete_personal_data_body(user_id)
+        return await _delete_personal_data_body(user_id, whole_account=whole_account)
     finally:
         db.finish_private_deletion(user_id)
 
 
-async def _delete_personal_data_body(user_id: int) -> dict:
-    """Remove everything personal the bot keeps about the student."""
+async def _delete_personal_data_body(user_id: int, whole_account: bool = False) -> dict:
+    """Remove everything personal the bot keeps about the student (with
+    whole_account, their tasks and account row too)."""
     # Invalidate writes from user-scoped work already in flight, then pause
     # future watcher selection before the first await.
     db.set_lifecycle(user_id, "inactive", "deleted their data")
     removed: dict = {"private": db.get_user_scope(user_id).has_private(PRIVATE_EXAM_KIND)}
     place = load_weather_location(user_id)  # read before the record goes
     # everything private except their own tasks, which the confirmation keeps
-    db.get_user_scope(user_id).delete_private(keep=(db.TASKS_KIND,))
+    db.get_user_scope(user_id).delete_private(keep=() if whole_account else (db.TASKS_KIND,))
     # Resolve the legacy shared inbox while this user can still be identified
     # as the watcher; logout may immediately select a different admin session.
     removed["documents"] = _delete_plain_documents(user_id)
@@ -271,11 +283,13 @@ async def _delete_personal_data_body(user_id: int) -> dict:
         members.discard(user_id)
     db.forget_user_identity(user_id)  # activity log, Telegram name and username
     forget_weather_place(user_id, place)
+    if whole_account:
+        db.delete_account(user_id)
     # Existing full-database snapshots would otherwise retain this student's
     # deleted records on the VPS. Replace the old history with one snapshot
     # of the now-sanitized database before confirming deletion.
     await asyncio.to_thread(db.backup, keep=1)
-    logging.info("Personal data deleted for user %s", user_id)
+    logging.info("%s deleted for user %s", "Account" if whole_account else "Personal data", user_id)
     return removed
 
 

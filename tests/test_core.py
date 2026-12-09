@@ -543,7 +543,7 @@ class MultiUserSessionTests(unittest.TestCase):
         with mock.patch("unibot.system.is_user_admin", return_value=True):
             asyncio.run(handle_admin_callbacks(update, None))
             detail_text = query.edit_message_text.call_args[0][0]
-            self.assertIn("Student Profile: @stud1", detail_text)
+            self.assertIn("Student Profile: Student One (@stud1)", detail_text)
             self.assertIn("Student", detail_text)
 
             query.data = "admin_toggle_user|6001"

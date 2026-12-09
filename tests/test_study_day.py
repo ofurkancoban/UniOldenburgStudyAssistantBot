@@ -16,7 +16,7 @@ from tests.testenv import activate_student, run_handler, use_temp_db  # noqa: E4
 use_temp_db()
 
 from studip_utils import TZ_BERLIN  # noqa: E402
-from unibot import schedule, state, storage, study_day, study_plan  # noqa: E402
+from unibot import schedule, state, storage, study_day  # noqa: E402
 
 WED = date(2026, 11, 4)
 
@@ -247,18 +247,6 @@ class StudyPackTests(unittest.TestCase):
         state.user_courses_map.update(self.saved[0])
         state.courses_map.clear()
         state.courses_map.update(self.saved[1])
-
-    def test_newest_problem_set_and_slides_are_picked(self):
-        files = [
-            (None, {"name": "Lecture_3.pdf", "url": "u3", "modified_iso": "2026-10-28T10:00:00+01:00"}),
-            (None, {"name": "Lecture_4.pdf", "url": "u4", "modified_iso": "2026-11-03T10:00:00+01:00"}),
-            ("Problem Sets", {"name": "Problem_Set_1.pdf", "url": "p1", "modified_iso": "2026-10-20T10:00:00+01:00"}),
-            ("Problem Sets", {"name": "Problem_Set_2.pdf", "url": "p2", "modified_iso": "2026-11-02T10:00:00+01:00"}),
-            (None, {"name": "data.csv", "url": "d"}),
-        ]
-        picked = study_plan.pick_study_pack_files(files)
-        self.assertEqual([(f["name"], f["kind"]) for f in picked],
-                         [("Problem_Set_2.pdf", "problem_set"), ("Lecture_4.pdf", "slides")])
 
 
 class _FrozenDateTime(datetime):
@@ -495,16 +483,11 @@ class TravelModeTests(unittest.TestCase):
             storage.set_travel_mode(self.UID, "car")
 
 
-class CatchUpTests(unittest.TestCase):
+class LateArrivalReminderTests(unittest.TestCase):
     def setUp(self):
         activate_student(4242, {"c1": "Econometrics"})
 
-    def test_lecture_reminder_after_a_tight_switch_offers_recording_and_slides(self):
-        files = mock.AsyncMock(return_value=[
-            ("Recordings", {"name": "Lecture_5.webm", "url": "v5", "modified_iso": "2026-11-03T10:00:00+01:00"}),
-            (None, {"name": "Lecture_5.pdf", "url": "s5", "modified_iso": "2026-11-03T09:00:00+01:00"}),
-            ("Problem Sets", {"name": "Problem_Set_3.pdf", "url": "p3", "modified_iso": "2026-11-03T08:00:00+01:00"}),
-        ])
+    def test_a_tight_switch_warns_without_offering_course_files(self):
         sent = []
 
         async def send_message(**kwargs):
@@ -512,37 +495,17 @@ class CatchUpTests(unittest.TestCase):
         bot = mock.MagicMock()
         bot.send_message = send_message
         _FrozenDateTime.frozen = _at(WED, "09:30")
-        cache: dict = {}
         with mock.patch.object(schedule, "datetime", _FrozenDateTime), \
                 mock.patch.object(schedule, "get_calendar_events", mock.AsyncMock(return_value=CampusSwitchTests.EVENTS)), \
                 mock.patch.object(schedule, "get_user_session", lambda uid=None: None), \
                 mock.patch.object(schedule, "get_weather_snapshot", mock.AsyncMock(return_value=None)), \
                 mock.patch.object(schedule, "load_reminders_cache", lambda user_id=None: {}), \
-                mock.patch.object(schedule, "save_reminders_cache", lambda data, user_id=None: None), \
-                mock.patch.object(study_plan, "_list_course_files_deep", files), \
-                mock.patch.object(study_plan, "has_stored_login", lambda s: True), \
-                mock.patch.object(study_plan, "link_cache", cache):
+                mock.patch.object(schedule, "save_reminders_cache", lambda data, user_id=None: None):
             asyncio.run(schedule.check_calendar_reminders(bot, 4242, silent=True))
         (lecture,) = [m for m in sent if "LECTURE REMINDER" in m["text"]]
-        self.assertIn("Catch up on what you miss", lecture["text"])
-        labels = [row[0].text for row in lecture["reply_markup"].inline_keyboard]
-        self.assertEqual(labels, ["🎥 Lecture_5.webm", "📊 Lecture_5.pdf"])
-        self.assertEqual({e["user_id"] for e in cache.values()}, {4242})
-        files.assert_awaited_once()
-        self.assertEqual(files.await_args.args, ("c1",))
-        self.assertIsNotNone(files.await_args.kwargs.get("session"))  # the student's own session
-
-    def test_no_listing_without_the_students_own_login(self):
-        files = mock.AsyncMock(return_value=[])
-        with mock.patch.object(study_plan, "_list_course_files_deep", files), \
-                mock.patch.object(study_plan, "has_stored_login", lambda s: False):
-            self.assertIsNone(asyncio.run(study_plan.build_catch_up_buttons({"course_id": "c1"}, 1)))
-        files.assert_not_awaited()  # never someone else's login
-
-    def test_no_files_no_buttons(self):
-        with mock.patch.object(study_plan, "_list_course_files_deep", mock.AsyncMock(side_effect=RuntimeError("down"))):
-            self.assertIsNone(asyncio.run(study_plan.build_catch_up_buttons({"course_id": "c1"}, 1)))
-        self.assertIsNone(asyncio.run(study_plan.build_catch_up_buttons({}, 1)))
+        self.assertIn("⚠️", lecture["text"])  # the campus switch warning stays
+        self.assertNotIn("Catch up", lecture["text"])
+        self.assertIsNone(lecture.get("reply_markup"))
 
 
 class TransientTelegramErrorLogTests(unittest.TestCase):
@@ -573,29 +536,6 @@ class TransientTelegramErrorLogTests(unittest.TestCase):
             self.assertEqual(record.levelname, "ERROR")
             self.assertIsNotNone(record.exc_info)
 
-
-class CompanionCourseTests(unittest.TestCase):
-    COURSES = {"ex": "Applied Economics - Exercise A", "lec": "Applied Economics", "ue1": "Advanced Microeconomics UE1",
-               "am": "Advanced Microeconomics", "tut": "Statistics Tutorial 2", "st": "Statistics", "spat": "Spatial Econometrics"}
-
-    def test_exercise_courses_map_to_their_lecture(self):
-        self.assertEqual(study_plan.companion_courses("ex", self.COURSES), ["lec"])
-        self.assertEqual(study_plan.companion_courses("ue1", self.COURSES), ["am"])
-        self.assertEqual(study_plan.companion_courses("tut", self.COURSES), ["st"])
-        self.assertEqual(study_plan.companion_courses("lec", self.COURSES), [])
-        self.assertEqual(study_plan.companion_courses("spat", self.COURSES), [])
-
-    def test_catch_up_falls_back_to_the_lecture_course(self):
-        listings = {"ex": [], "lec": [(None, {"name": "slides_intro.pdf", "url": "s1", "modified_iso": "2026-11-03T09:00:00+01:00"})]}
-        cache: dict = {}
-        with mock.patch.object(study_plan, "_list_course_files_deep",
-                               mock.AsyncMock(side_effect=lambda cid, session=None: listings[cid])), \
-                mock.patch.object(study_plan, "has_stored_login", lambda s: True), \
-                mock.patch.object(study_plan, "link_cache", cache), \
-                mock.patch.object(study_plan.state, "user_courses_map", {7: self.COURSES}):
-            markup = asyncio.run(study_plan.build_catch_up_buttons({"course_id": "ex"}, 7))
-        self.assertEqual(markup.inline_keyboard[0][0].text, "📊 slides_intro.pdf")
-        self.assertEqual([e["cid"] for e in cache.values()], ["lec"])  # the download goes to the course holding the file
 
 
 WECHLOY_DAY_HTML = SPEISEPLAN_HTML + (

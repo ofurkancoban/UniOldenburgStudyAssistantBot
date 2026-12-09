@@ -26,6 +26,7 @@ from unibot import db, state
 from unibot.telegram_ui import user_data, broadcast
 from unibot.config import (
     ADMIN_USER_IDS,
+    ALLOWED_USER_IDS,
     PRIMARY_ADMIN_ID,
     PROJECT_ROOT,
     WA_HEADERS,
@@ -552,6 +553,18 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(text, parse_mode="HTML", reply_markup=reply_markup)
 
 
+def _user_label(user: dict, user_id=None) -> str:
+    """How the admin views name an account: "Full Name (@username)", either
+    one alone, or its Telegram ID when Telegram never sent a name."""
+    full_name = (user.get("full_name") or "").strip()
+    username = (user.get("username") or "").strip()
+    if full_name and username:
+        return f"{full_name} (@{username})"
+    if full_name or username:
+        return full_name or f"@{username}"
+    return f"ID {user.get('telegram_id') or user_id}"
+
+
 def _admin_health_block() -> str:
     """System state and AI use for the admin dashboard: what the last background health check found, the
     off-site backup, and which students used the most AI calls in 24 hours (each against their own cap)."""
@@ -571,8 +584,8 @@ def _admin_health_block() -> str:
     if usage:
         for uid, count in usage:
             user = db.get_user(uid) or {}
-            name = html.escape(str(user.get("username") or user.get("full_name") or uid))
-            text += f"• <b>@{name}</b>: {count}" + (" ⚠️ at the cap" if count >= AI_CALLS_PER_DAY else "") + "\n"
+            name = html.escape(_user_label(user, uid))
+            text += f"• <b>{name}</b>: {count}" + (" ⚠️ at the cap" if count >= AI_CALLS_PER_DAY else "") + "\n"
     else:
         text += "<i>none yet</i>\n"
     return text
@@ -594,9 +607,9 @@ def _build_admin_overview_view() -> tuple[str, InlineKeyboardMarkup]:
     if stats["top_users"]:
         for idx, u in enumerate(stats["top_users"], 1):
             # Telegram names are chosen by the student: never markup
-            name = html.escape(str(u["username"] or u["full_name"] or u["telegram_id"]))
+            name = html.escape(_user_label(u))
             ago = _format_time_ago(u["last_active_at"])
-            text += f"{idx}. <b>@{name}</b> - {u['interactions']} actions ({ago})\n"
+            text += f"{idx}. <b>{name}</b> - {u['interactions']} actions ({ago})\n"
     else:
         text += "<i>No activity records yet.</i>\n"
 
@@ -607,10 +620,10 @@ def _build_admin_overview_view() -> tuple[str, InlineKeyboardMarkup]:
     text += "\n⚡ <b>Recent Activities:</b>\n"
     if stats["recent_activities"]:
         for a in stats["recent_activities"]:
-            name = html.escape(str(a["username"] or a["full_name"] or a["telegram_id"]))
+            name = html.escape(_user_label(a))
             ago = _format_time_ago(a["created_at"])
             # the action holds what the student typed
-            text += f"• <b>@{name}:</b> <code>{html.escape(str(a['action'] or ''))}</code> ({ago})\n"
+            text += f"• <b>{name}:</b> <code>{html.escape(str(a['action'] or ''))}</code> ({ago})\n"
     else:
         text += "<i>No recent activity.</i>\n"
 
@@ -780,6 +793,71 @@ def _is_protected_admin(user_id: int) -> bool:
     return user_id in (ADMIN_USER_IDS or set()) or user_id == PRIMARY_ADMIN_ID
 
 
+def _deletable(target_id: int, viewer_id: int) -> bool:
+    """Administrators set in the environment, accounts allowed in the
+    environment (they would keep access anyway) and the viewer's own account
+    can't be deleted from the dashboard."""
+    return (not _is_protected_admin(target_id) and target_id != viewer_id
+            and target_id not in (ALLOWED_USER_IDS or set()))
+
+
+def _delete_confirm_view(target: dict, target_id: int):
+    text = (
+        f"🗑️ <b>Delete {html.escape(_user_label(target, target_id))}?</b>\n\n"
+        "Everything the bot keeps about this person is removed for good: account, Stud.IP login, "
+        "tasks, settings, grades, wardrobe and activity. The bot's database backups are replaced "
+        "with one snapshot taken after the deletion.\n\n"
+        "They can join again later only with a new invite code."
+    )
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🗑️ Yes, delete everything", callback_data=f"admin_delete_yes|{target_id}")],
+        [InlineKeyboardButton("⬅️ Cancel", callback_data=f"admin_user_detail|{target_id}")],
+    ])
+    return text, keyboard
+
+
+async def _handle_account_deletion(query, context, actor_id: int, action: str, raw_target: str) -> None:
+    """admin_delete_user (ask) and admin_delete_yes (delete), both answering the callback once."""
+    try:
+        target_id = int(raw_target)
+    except ValueError:
+        await query.answer("Unknown user.", show_alert=True)
+        return
+    target = db.get_user(target_id)
+    if not target:
+        await query.answer("This user was already deleted.", show_alert=True)
+        return
+    if not _deletable(target_id, actor_id):
+        await query.answer("This account can't be deleted.", show_alert=True)
+        return
+    if action == "admin_delete_user":
+        await query.answer()
+        text, keyboard = _delete_confirm_view(target, target_id)
+        await query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
+        return
+    await query.answer("Deleting...")
+    label = _user_label(target, target_id)
+    from unibot.privacy import delete_account
+    try:
+        # told first: once the account is gone the bot has no reason to write to them
+        await context.bot.send_message(
+            chat_id=target_id,
+            text="Your account was removed by an administrator, with everything the bot kept about you. "
+                 "You can join again with a new invite code.",
+        )
+    except Exception as exc:
+        logging.info("Could not tell user %s about the account deletion: %s", target_id, exc)
+    await delete_account(target_id)
+    log_security_event("admin_account_deleted", actor_id=actor_id, subject_id=target_id)
+    if not _admin_authority_is_current(actor_id):
+        return
+    await query.edit_message_text(
+        f"🗑️ <b>{html.escape(label)}</b> was deleted with all their data.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back to Users", callback_data="admin_users")]]),
+    )
+
+
 def _admin_authority_is_current(user_id: int) -> bool:
     """Recheck the actor's current administrator role after an awaited operation."""
     return is_user_admin(user_id)
@@ -790,7 +868,7 @@ def _build_user_detail_view(target_id: int, viewer_id: int):
     target = db.get_user(target_id)
     if not target:
         return None
-    name = target["username"] or target["full_name"] or str(target_id)
+    name = _user_label(target, target_id)
     role = target.get("role", "user")
     is_active = target.get("is_active", True)
     studip_user = target.get("studip_username") or "Not linked"
@@ -802,7 +880,7 @@ def _build_user_detail_view(target_id: int, viewer_id: int):
 
     text = (
         "━━━━━━━━━━━━━━━━━━\n"
-        f"👤 <b>Student Profile: @{html.escape(str(name))}</b>\n"
+        f"👤 <b>Student Profile: {html.escape(name)}</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
         f"🆔 <b>Telegram ID:</b> <code>{target_id}</code>\n"
         f"📛 <b>Full Name:</b> {html.escape(target.get('full_name') or 'N/A')}\n"
@@ -827,6 +905,8 @@ def _build_user_detail_view(target_id: int, viewer_id: int):
 
     if not protected or target_id == viewer_id:
         keyboard.append([InlineKeyboardButton("🚪 Revoke Stud.IP Session", callback_data=f"admin_revoke_user|{target_id}")])
+    if _deletable(target_id, viewer_id):
+        keyboard.append([InlineKeyboardButton("🗑️ Delete User", callback_data=f"admin_delete_user|{target_id}")])
     keyboard.append([InlineKeyboardButton("⬅️ Back to Users", callback_data="admin_users")])
     return text, InlineKeyboardMarkup(keyboard)
 
@@ -846,6 +926,9 @@ async def handle_admin_callbacks(update: Update, context: ContextTypes.DEFAULT_T
 
     # actions on one user redraw that user's detail view afterwards
     action, _, raw_target = data.partition("|")
+    if action in ("admin_delete_user", "admin_delete_yes"):
+        await _handle_account_deletion(query, context, user.id, action, raw_target)
+        return
     if action in ("admin_toggle_user", "admin_block_user", "admin_role_user", "admin_revoke_user"):
         try:
             target_id = int(raw_target)
@@ -931,18 +1014,18 @@ async def handle_admin_callbacks(update: Update, context: ContextTypes.DEFAULT_T
         ]
         keyboard = []
         for u in users:
-            raw_name = str(u["username"] or u["full_name"] or u["telegram_id"])
+            raw_name = _user_label(u)
             name = html.escape(raw_name)
             role_badge = "👑 Admin" if u["role"] == "admin" else "🎓 Student"
             status_icon = "🟢" if u["is_active"] else "🔴"
             ago = _format_time_ago(u["last_active_at"])
             lines.append(
-                f"{status_icon} <b>@{name}</b> (<code>{u['telegram_id']}</code>)\n"
+                f"{status_icon} <b>{name}</b> (<code>{u['telegram_id']}</code>)\n"
                 f"   Role: {role_badge} | Actions: {u['interaction_count']} | Last: {ago}"
             )
             keyboard.append([
                 InlineKeyboardButton(
-                    f"{status_icon} @{raw_name} ({role_badge})"[:64],
+                    f"{status_icon} {raw_name} ({role_badge})"[:64],
                     callback_data=f"admin_user_detail|{u['telegram_id']}",
                 )
             ])

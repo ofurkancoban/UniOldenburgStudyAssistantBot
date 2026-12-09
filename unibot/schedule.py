@@ -306,16 +306,6 @@ async def _check_calendar_reminders(bot, chat_id, silent: bool = False):
                         weather_line = f"\n{first_class_weather['emoji']} {first_class_weather['description'].capitalize()} out there, should be a fine walk over."
                 switch = tight_arrivals.get(id(event))
                 switch_line = f"\n{html.escape(switch_warning(switch))}" if switch else ""
-                markup = None
-                if switch:
-                    # arriving late: the newest recording and slides to catch up on the start
-                    from unibot.study_plan import build_catch_up_buttons
-                    try:
-                        markup = await build_catch_up_buttons(event, chat_id)
-                    except Exception as e:
-                        logging.warning("Catch-up files unavailable for %s: %s", title, e)
-                    if markup:
-                        switch_line += "\n📎 Catch up on what you miss:"
                 text = (
                     f"🔔 <b>{reminder_heading(event)}</b>\n"
                     "━━━━━━━━━━━━━━━━━━\n"
@@ -330,13 +320,27 @@ async def _check_calendar_reminders(bot, chat_id, silent: bool = False):
                     if (not db.private_context_is_current(chat_id)
                             or not is_user_allowed(chat_id) or lifecycle_state(chat_id) != ACTIVE):
                         break
-                    await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=markup)
+                    await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML")
                     logging.info("🔔 Sent reminder for %s to %s", title, chat_id)
                     reminders[event_key] = int(now.timestamp())
                     updated = True
                 except Exception as e:
                     delivery_ok = False
                     logging.error("Failed to send reminder for %s: %s", title, e)
+
+        # When to leave home for the first class (VBN connections)
+        from unibot.commute import check_leave_alert
+        try:
+            await check_leave_alert(
+                bot, chat_id, events, now,
+                lambda: (db.private_context_is_current(chat_id) and is_user_allowed(chat_id)
+                         and lifecycle_state(chat_id) == ACTIVE))
+        except Exception as e:
+            delivery_ok = False
+            logging.error("Leave-home alert failed for %s: %s", chat_id, e)
+        if (not db.private_context_is_current(chat_id)
+                or not is_user_allowed(chat_id) or lifecycle_state(chat_id) != ACTIVE):
+            return False
 
         # Free time reminders (30 minutes before, window: 25-35 minutes). They
         # only say when the student is free, never what to study.

@@ -1289,6 +1289,30 @@ async def handle_pending_step(update: Update, context: ContextTypes.DEFAULT_TYPE
         await update.effective_message.reply_text(f"👤 Got it - I'll call you {name}.", reply_markup=get_main_keyboard())
         return True
 
+    if step == "home_place":
+        from unibot import commute
+        user_id = update.effective_user.id if update.effective_user else None
+        place_text = text.strip()[:150]
+        if user_id is None or not place_text:
+            context.user_data.pop("pending_step", None)
+            return True
+        place = await commute.geocode_place(place_text)
+        if not db.private_context_is_current(user_id) or not is_user_allowed(user_id):
+            return True
+        if not place:
+            await update.effective_message.reply_text(
+                f"🤷 I couldn't find \"{place_text}\" in the VBN area. Try the street with house number and town, "
+                "or a bus stop name. /cancel to stop.")
+            return True  # the step stays: the next message is the next try
+        context.user_data.pop("pending_step", None)
+        commute.save_home_place(user_id, place)
+        await update.effective_message.reply_text(
+            f"🏠 Saved: {place['label']}.\nOn days with a class on campus you'll get a message "
+            f"{commute.LEAVE_ALERT_MINUTES} minutes before you need to leave, with the bus to take. "
+            "Change or remove it under /settings → Daily life.",
+            reply_markup=get_main_keyboard())
+        return True
+
     if step == "weather_location":
         query_text = text.strip()[:100]
         if not query_text:

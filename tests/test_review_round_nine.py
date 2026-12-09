@@ -71,7 +71,7 @@ class AdminCallbackTests(unittest.TestCase):
         _run(system.handle_admin_callbacks, query)
         self.assertEqual(db.get_user(6101)["is_active"], 0)
         self.assertEqual(query.answers, [("User blocked.", True)])
-        self.assertIn("Student Profile: @stud9", query.edits[-1])
+        self.assertIn("Student Profile: Student Nine (@stud9)", query.edits[-1])
         self.assertIn("Blocked", query.edits[-1])
 
     def test_block_from_the_new_student_notice_never_unblocks(self):
@@ -80,7 +80,21 @@ class AdminCallbackTests(unittest.TestCase):
             _run(system.handle_admin_callbacks, query)
             self.assertEqual(db.get_user(6101)["is_active"], 0)
             self.assertEqual(query.answers, [(expected, True)])
-            self.assertIn("Student Profile: @stud9", query.edits[-1])
+            self.assertIn("Student Profile: Student Nine (@stud9)", query.edits[-1])
+
+    def test_admin_views_name_accounts_by_their_telegram_names(self):
+        self.assertEqual(system._user_label({"full_name": "Ada Lovelace", "username": "ada"}), "Ada Lovelace (@ada)")
+        self.assertEqual(system._user_label({"full_name": "Ada Lovelace", "username": None}), "Ada Lovelace")
+        self.assertEqual(system._user_label({"full_name": "", "username": "ada"}), "@ada")
+        self.assertEqual(system._user_label({"telegram_id": 7000000001}), "ID 7000000001")
+        # an account added from the environment had no names: the next interaction stores them
+        db.upsert_user(6102, role="admin", is_active=1)
+        db.update_user_activity(6102, action="cmd:/admin", username="ada", full_name="Ada Lovelace")
+        self.assertEqual(system._user_label(db.get_user(6102)), "Ada Lovelace (@ada)")
+        db.update_user_activity(6102, username="ada_l", full_name="Ada L.")  # renamed on Telegram
+        self.assertEqual(system._user_label(db.get_user(6102)), "Ada L. (@ada_l)")
+        db.update_user_activity(6102)  # nothing sent: names kept
+        self.assertEqual(system._user_label(db.get_user(6102)), "Ada L. (@ada_l)")
 
     def test_role_and_revoke_redraw_detail(self):
         query = StrictQuery("admin_role_user|6101", 9001)

@@ -73,6 +73,7 @@ files = [
     "unibot/voice.py",
     "unibot/study_plan.py",
     "unibot/study_day.py",
+    "unibot/commute.py",
     "unibot/schedule.py",
     "unibot/tasks.py",
     "unibot/study_week.py",

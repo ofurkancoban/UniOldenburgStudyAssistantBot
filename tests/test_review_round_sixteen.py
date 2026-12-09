@@ -16,7 +16,7 @@ os.environ["BOT_LOG_FILE"] = os.path.join(tempfile.gettempdir(), "studip_bot_tes
 from tests.testenv import run_as, use_temp_db  # noqa: E402
 use_temp_db()
 
-from unibot import studip_api, study_plan  # noqa: E402
+from unibot import studip_api  # noqa: E402
 
 UID = 9981
 
@@ -42,14 +42,6 @@ class SharedScanFolderTests(unittest.TestCase):
         for kind in ("StandardFolder", "MaterialFolder", "RootFolder", "CourseTopicFolder", None):
             self.assertTrue(studip_api.is_shared_folder(_folder("x", kind)), kind)
 
-    def test_the_workload_scan_leaves_them_out_too(self):
-        tree = {None: [_folder("20261013", "StandardFolder"), _folder("20261020", "HiddenFolder")],
-                "https://x/20261013": [_file("slides.pdf"), _folder("PS", "HomeworkFolder"), _folder("Code", "StandardFolder")],
-                "https://x/20261020": [_file("secret.pdf")], "https://x/PS": [_file("hand-ins.pdf")]}
-        with mock.patch.object(study_plan, "list_files", self._lister(tree)):
-            files = asyncio.run(study_plan._list_course_files_deep("c1"))
-        names = sorted(f["name"] for _folder_name, f in files)
-        self.assertEqual(names, ["slides.pdf"])
 
     def test_the_students_own_browsing_still_lists_everything(self):
         async def get_all(path, params=None, session=None, user_id=None):

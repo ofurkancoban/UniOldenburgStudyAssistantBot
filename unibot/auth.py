@@ -373,7 +373,8 @@ async def _authorization_gate(update: Update, context: ContextTypes.DEFAULT_TYPE
             if txt.startswith("/"):
                 action = f"cmd:{txt.split()[0][:20]}"
         try:
-            update_user_activity(user.id, action=action)
+            update_user_activity(user.id, action=action, username=getattr(user, "username", None),
+                                 full_name=getattr(user, "full_name", None))
         except Exception:
             logging.debug("Ignored a non-critical error", exc_info=True)
         return

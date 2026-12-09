@@ -34,7 +34,8 @@ MODULE_ORDER = (
     "weather",
     "mensa",
     "wardrobe",
-    "study_day",    # lunch break, campus travel and work type around study windows (pure)
+    "study_day",    # lunch break and campus travel around the free time (pure)
+    "commute",      # leave-home alert for the first class (VBN journey planner)
     "schedule",     # calendar, rooms, study windows
     "whatsapp",
     "monitoring_fetch",   # watcher fetch layer: Stud.IP reads and parsing
