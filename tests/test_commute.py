@@ -88,6 +88,13 @@ class GeocodeTests(unittest.TestCase):
         self.assertEqual((params["bounded"], params["viewbox"]), ("1", commute.VBN_VIEWBOX))
         self.assertNotIn("@", session.calls[0]["headers"]["User-Agent"])  # no personal contact sent
 
+    def test_the_label_names_the_place_street_and_town(self):
+        result = {"name": "Hauptbahnhof Süd", "display_name": "Hauptbahnhof Süd, 12, Bahnhofsplatz, ...",
+                  "address": {"road": "Bahnhofsplatz", "house_number": "12", "city": "Oldenburg"}}
+        self.assertEqual(commute._short_label(result), "Hauptbahnhof Süd, Bahnhofsplatz 12, Oldenburg")
+        self.assertEqual(commute._short_label({"name": "", "address": {"road": "Hauptstraße", "village": "Edewecht"}}),
+                         "Hauptstraße, Edewecht")
+
     def test_nothing_found_or_failure_is_none(self):
         for session in (FakeSession(payload=[]), FakeSession(status=500)):
             with _http(session), mock.patch.object(commute, "_NOMINATIM_GAP_SECONDS", 0):
@@ -251,6 +258,12 @@ class SettingsTests(unittest.TestCase):
 
             self.assertEqual(settings_menu.apply_action(UID, ["settings", "homeoff"]), "life")
             self.assertIsNone(commute.home_place(UID))
+
+    def test_the_privacy_page_says_where_the_home_goes(self):
+        from unibot import privacy
+        self.assertNotIn("leave-home", privacy.privacy_view(UID)[0])
+        commute.save_home_place(UID, HOME)
+        self.assertIn("rounded to about 100 m", privacy.privacy_view(UID)[0])
 
     def test_an_unknown_place_keeps_asking(self):
         context = types.SimpleNamespace(user_data={"pending_step": "home_place"})

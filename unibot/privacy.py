@@ -102,16 +102,21 @@ def privacy_view(user_id: int, now: Optional[datetime] = None, note: str = "") -
         "🔒 <b>Privacy</b>\n\n"
         f"🕒 Your grade, exam and fee checks today: <b>{times}</b> ({mode}, none 00:00 to 07:00)\n"
         f"✅ Last check: {_fmt_ts(last)}\n"
-        f"🤖 Assistant may use personal data for AI (timetable, tasks, exams, course-file summaries, study-plan topics, meal preferences, outfit suggestions, and course announcement or forum task suggestions): {'✅ Yes' if personal_on else '🔲 No'}\n"
+        f"🤖 Assistant may use personal data for AI (timetable, tasks, exams, course-file summaries, meal preferences, outfit suggestions, and course announcement or forum task suggestions): {'✅ Yes' if personal_on else '🔲 No'}\n"
         f"🤖 Assistant may use your grades: {'✅ Yes' if ai_on else '🔲 No'}\n\n"
         "<i>Grades, exam registrations and fee status are stored encrypted with a key of your own and "
         "fetched only with your own login. Alerts about them go only to this chat.</i>\n\n"
         "<i>The spoken morning summary, 🔊 Listen and spoken questions are made by outside AI services "
-        "(GWDG, OpenRouter and, for wardrobe features, other image services; speech recognition may use Google). They use personal context, including your timetable, tasks, exams, first name, weather place, course-file text for requested summaries or study-plan topics, meal preferences for AI meal suggestions, clothing photos and your reference photo for outfit suggestions, only when you "
+        "(GWDG, OpenRouter and, for wardrobe features, other image services; speech recognition may use Google). They use personal context, including your timetable, tasks, exams, first name, weather place, course-file text for requested summaries, meal preferences for AI meal suggestions, clothing photos and your reference photo for outfit suggestions, only when you "
         "allow it. Course announcement or forum text is sent only after you tap its task-suggestion button and only while this permission is on; grades need their own permission.</i>\n\n"
         "<i>Voice messages need the same permission: the recording itself is sent for transcription "
         "(GWDG Whisper, else Google speech recognition) and its text then goes to the AI service that understands it.</i>"
     )
+    from unibot import commute
+    if commute.home_place(user_id):
+        text += ("\n\n<i>🏠 Your home for the leave-home alert is stored encrypted. OpenStreetMap saw what you typed "
+                 "once, to find it on the map; VBN's journey planner gets it rounded to about 100 m before your "
+                 "first class. Remove it under /settings → Daily life.</i>")
     if note:
         text += f"\n\n{note}"
     rows = [

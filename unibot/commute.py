@@ -77,10 +77,22 @@ def clear_home_place(user_id: int) -> None:
     save_personal_record(user_id, LEAVE_PLAN_RECORD, None)
 
 
-def _short_label(display_name: str) -> str:
-    """'Lappan, Innenstadt, Oldenburg, Niedersachsen, 26122, Deutschland' -> 'Lappan, Innenstadt, Oldenburg'."""
-    parts = [p.strip() for p in (display_name or "").split(",") if p.strip()]
-    return ", ".join(parts[:3])[:120] or "your place"
+def _short_label(result: dict) -> str:
+    """'Hauptbahnhof Süd, Bahnhofsplatz 12, Oldenburg': the place's name, street with
+    house number and town from Nominatim's address details (its display name
+    puts the house number apart and leaves out the town)."""
+    raw = result.get("address")
+    address: dict = raw if isinstance(raw, dict) else {}
+    street = " ".join(p for p in (address.get("road") or address.get("pedestrian") or "",
+                                  address.get("house_number") or "") if p)
+    town = next((address[k] for k in ("city", "town", "village", "municipality") if address.get(k)), "")
+    parts = []
+    for part in (result.get("name") or "", street, town):
+        if part and part not in parts:
+            parts.append(part)
+    if not parts:
+        parts = [p.strip() for p in (result.get("display_name") or "").split(",") if p.strip()][:3]
+    return ", ".join(parts)[:120] or "your place"
 
 
 async def geocode_place(text: str) -> Optional[dict]:
@@ -90,7 +102,7 @@ async def geocode_place(text: str) -> Optional[dict]:
     if len(query) < 3:
         return None
     params = {"q": query, "format": "jsonv2", "limit": "1", "countrycodes": "de",
-              "viewbox": VBN_VIEWBOX, "bounded": "1"}
+              "viewbox": VBN_VIEWBOX, "bounded": "1", "addressdetails": "1"}
     try:
         async with _nominatim_lock:
             wait = _NOMINATIM_GAP_SECONDS - (time.monotonic() - _nominatim_last)
@@ -112,7 +124,7 @@ async def geocode_place(text: str) -> Optional[dict]:
         return None
     try:
         best = results[0]
-        return {"label": _short_label(best.get("display_name", "")), "lat": float(best["lat"]), "lon": float(best["lon"])}
+        return {"label": _short_label(best), "lat": float(best["lat"]), "lon": float(best["lon"])}
     except (KeyError, TypeError, ValueError):
         return None
 
