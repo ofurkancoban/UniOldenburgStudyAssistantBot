@@ -35,6 +35,12 @@ jobs:
         env:
           TZ: UTC  # the bot must not depend on the host time zone
         run: python -m unittest discover -s tests -v
+      - name: Known vulnerabilities
+        # once is enough: the same requirements resolve on both versions
+        if: matrix.python-version == '3.13'
+        run: |
+          pip install pip-audit
+          pip-audit --progress-spinner off
 
   whatsapp-service:
     runs-on: ubuntu-latest
