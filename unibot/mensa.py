@@ -1266,6 +1266,7 @@ def speiseplan_menu_keyboard(loc_id: str, day: date) -> InlineKeyboardMarkup:
         [InlineKeyboardButton("📸 Show Dish Photos", callback_data=f"mensa_loc|{loc_id}|{day.isoformat()}|photos")],
         [InlineKeyboardButton("⚙️ Food Preferences", callback_data="menu_prefs")],
         [InlineKeyboardButton("🍽️ What should I eat?", callback_data=f"menu_recommend|{loc_id}")],
+        [InlineKeyboardButton("⏰ Food Alarm", callback_data="food_alarm")],
         [InlineKeyboardButton("🏛️ Mensa Uhlhornsweg", callback_data="menu_nav|2/")],
     ])
 
@@ -1356,9 +1357,10 @@ def get_menu_navigation_keyboard(prev_path=None, next_path=None, current_path="2
     photos_row = [InlineKeyboardButton("📸 Show Dish Photos", callback_data=f"menu_photos|{current_path}")]
     prefs_row = [InlineKeyboardButton("⚙️ Food Preferences", callback_data="menu_prefs")]
     recommend_row = [InlineKeyboardButton("🍽️ What should I eat?", callback_data="menu_recommend")]
+    alarm_row = [InlineKeyboardButton("⏰ Food Alarm", callback_data="food_alarm")]
     wechloy_row = [InlineKeyboardButton("🌲 Mensa Wechloy", callback_data="mensa_loc|3|today")]
 
-    return InlineKeyboardMarkup([row, photos_row, prefs_row, recommend_row, wechloy_row])
+    return InlineKeyboardMarkup([row, photos_row, prefs_row, recommend_row, alarm_row, wechloy_row])
 
 
 async def send_menu_content(message, text: str, reply_markup=None, *, editor=None) -> None:

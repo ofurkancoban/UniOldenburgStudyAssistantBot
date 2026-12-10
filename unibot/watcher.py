@@ -73,6 +73,7 @@ from unibot.monitoring import (
 from unibot.exams import exam_action_cache
 from unibot.tasks import check_task_reminders
 from unibot.study_week import weekly_report, weekly_report_due
+from unibot.food_alarm import run_food_alarms
 from unibot.wardrobe import outfit_digest_line, send_evening_outfit_preview, send_midday_weather_alert
 from unibot.canary import run_canary_if_due
 from unibot.system import HEALTH_CHECK_LABELS, ensure_uni_proxy, run_health_checks
@@ -207,6 +208,8 @@ async def _run_scheduled_jobs(bot, session, now: datetime):
     await _guarded("University proxy", ensure_uni_proxy)
     await _guarded("Nightly canary", run_canary_if_due, now)
     await _guarded("Morning summary", run_morning_summary_schedule, bot, active_uids, now)
+    # Favourite dishes on the Mensa plan (a public page: no Stud.IP session needed)
+    await _guarded("Food alarms", run_food_alarms, bot, active_uids, now)
 
 
 async def _send_calendar_reminders(bot):

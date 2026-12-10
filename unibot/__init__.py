@@ -33,6 +33,7 @@ MODULE_ORDER = (
     "documents",    # text extraction from course files
     "weather",
     "mensa",
+    "food_alarm",   # a message when a favourite dish is on the Mensa plan
     "wardrobe",
     "study_day",    # lunch break and campus travel around the free time (pure)
     "commute",      # leave-home alert for the first class (VBN journey planner)

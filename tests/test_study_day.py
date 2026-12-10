@@ -410,7 +410,7 @@ class WechloyMenuTests(unittest.TestCase):
         rows = mensa.speiseplan_menu_keyboard("3", WED).inline_keyboard
         self.assertEqual([b.callback_data for b in rows[0]], ["mensa_loc|3|2026-11-03", "mensa_loc|3|today", "mensa_loc|3|2026-11-05"])
         callbacks = [b.callback_data for row in rows[1:] for b in row]
-        self.assertEqual(callbacks, ["mensa_loc|3|2026-11-04|photos", "menu_prefs", "menu_recommend|3", "menu_nav|2/"])
+        self.assertEqual(callbacks, ["mensa_loc|3|2026-11-04|photos", "menu_prefs", "menu_recommend|3", "food_alarm", "menu_nav|2/"])
         studip_rows = mensa.get_menu_navigation_keyboard("p", "n").inline_keyboard
         self.assertIn("mensa_loc|3|today", [b.callback_data for row in studip_rows for b in row])
 

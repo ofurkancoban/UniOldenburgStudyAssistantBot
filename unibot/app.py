@@ -94,6 +94,7 @@ from unibot.auth import (
 from unibot.studip_api import get_studip_user_profile, list_courses
 from unibot.documents import handle_file_audio_summary
 from unibot.weather import handle_set_weather_location
+from unibot.food_alarm import handle_food_alarm
 from unibot.course_registry import handle_course_alerts
 from unibot.privacy import handle_privacy, stop_command
 from unibot.settings_menu import handle_settings, settings_command
@@ -416,6 +417,7 @@ def register_handlers(app) -> None:
     app.add_handler(CallbackQueryHandler(handle_menu_preferences_button, pattern="^menu_prefs$"))
     app.add_handler(CallbackQueryHandler(handle_menu_recommend_button, pattern=r"^menu_recommend(\|\d+)?$"))
     app.add_handler(CallbackQueryHandler(handle_menu_photos_button, pattern=r"^menu_photos\|.*$"))
+    app.add_handler(CallbackQueryHandler(handle_food_alarm, pattern=r"^food_alarm(\|.*)?$"))
     app.add_handler(CallbackQueryHandler(handle_foodpref_category, pattern=r"^foodpref_cat\|.*$"))
     app.add_handler(CallbackQueryHandler(handle_foodpref_toggle, pattern=r"^foodpref_toggle\|.*$"))
     app.add_handler(CallbackQueryHandler(handle_foodpref_remove, pattern="^foodpref_remove\\|.*$"))

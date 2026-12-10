@@ -90,7 +90,7 @@ from unibot.weather import (
     load_weather_location,
     save_weather_location,
 )
-from unibot import commute
+from unibot import commute, food_alarm
 from unibot.mensa import (
     _food_preferences_management_view,
     add_food_words,
@@ -1304,6 +1304,18 @@ async def handle_pending_step(update: Update, context: ContextTypes.DEFAULT_TYPE
             line += f" Already on the list: {', '.join(ignored)}."
         await update.effective_message.reply_text(f"🍽️ {line}", reply_markup=get_main_keyboard())
         view_text, view_markup = _food_preferences_management_view(category="main")
+        await update.effective_message.reply_text(view_text, parse_mode="HTML", reply_markup=view_markup)
+        return True
+
+    if step == "food_alarm_add":
+        user_id = update.effective_user.id if update.effective_user else None
+        context.user_data.pop("pending_step", None)
+        if user_id is None:
+            return True
+        added, known, full = food_alarm.add_words(user_id, text)
+        await update.effective_message.reply_text(food_alarm.added_reply(added, known, full),
+                                                  reply_markup=get_main_keyboard())
+        view_text, view_markup = food_alarm.view(user_id)
         await update.effective_message.reply_text(view_text, parse_mode="HTML", reply_markup=view_markup)
         return True
 
