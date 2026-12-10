@@ -801,15 +801,6 @@ def release_instance_lock():
 
 
 # ── selectors (IdP flow) ─────────────────────────────────────────────────────────
-SELECTORS = {
-    "start": "main#content-wrapper a[href*='login']",
-    "user": "#Ecom_User_ID",
-    "user_btn": "#loginButton2",
-    "pass": "#nffc, input[type='password']",
-    "pass_btn": "#loginButton2",
-    "otp": "#nffc, input[name*='otp'], input[name*='token']",
-    "otp_btn": "#loginButton2",
-}
 
 
 # ── Stud.IP login ──────────────────────────────────────────────────────────────
@@ -975,10 +966,6 @@ def _login_public_url() -> str:
     if state.quick_tunnel and state.quick_tunnel.url:
         return state.quick_tunnel.url
     return LOGIN_PUBLIC_URL
-
-
-def _get_or_init_session() -> StudIPSession:
-    return get_user_session(None)
 
 
 async def _on_proxy_session_authenticated(user_id: Optional[int] = None) -> None:

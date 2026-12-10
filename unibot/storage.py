@@ -742,12 +742,6 @@ def get_scan_previous_semester_enabled() -> bool:
     return bool(load_general_cache().get("scan_previous_semester"))
 
 
-def set_scan_previous_semester_enabled(enabled: bool) -> None:
-    cache = load_general_cache()
-    cache["scan_previous_semester"] = enabled
-    save_general_cache(cache)
-
-
 def get_watch_previous_semester_enabled() -> bool:
     """Whether the background watchers (announcements, forum posts, new
     files) should also monitor the previous semester's courses, not just
@@ -757,12 +751,6 @@ def get_watch_previous_semester_enabled() -> bool:
     Course" browsing list, not what's being actively watched for new
     activity."""
     return bool(load_general_cache().get("watch_previous_semester"))
-
-
-def set_watch_previous_semester_enabled(enabled: bool) -> None:
-    cache = load_general_cache()
-    cache["watch_previous_semester"] = enabled
-    save_general_cache(cache)
 
 
 USER_NAMES_CACHE_PATH = "user_names.json"  # legacy: every name in one plain record
@@ -1185,13 +1173,6 @@ def reset_calendar_token(user_id) -> str:
         raise RuntimeError("Calendar link could not be saved")
     _index_calendar_token(user_id, token, old=old)
     return token
-
-
-def forget_calendar_token(user_id) -> None:
-    old = personal_record(user_id, "calendar_tokens")
-    delete_personal_record(user_id, "calendar_tokens")
-    if old:
-        _index_calendar_token(user_id, None, old=old)
 
 
 def user_for_calendar_token(token: str) -> Optional[int]:

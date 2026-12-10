@@ -45,9 +45,6 @@ from unibot.studip_api import BASE_URL
 from unibot.ai import _call_openrouter, _extract_json_object, personal_ai_allowed
 
 
-FOOD_PREFERENCES_CACHE_PATH = "food_preferences.json"
-
-
 def load_food_preferences(user_id: Optional[int] = None) -> dict:
     """{"avoid_codes": [...], "avoid_keywords": [...]}: the ingredients and
     allergen codes the student (default: the one the current update acts for)

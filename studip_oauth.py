@@ -499,14 +499,6 @@ async def get_access_token(force_refresh: bool = False, user_id: Optional[int] =
         return tokens.get("access_token")
 
 
-def auth_headers_sync() -> dict:
-    """Bearer header for a token that is still valid, else {}."""
-    tokens = load_tokens()
-    if tokens and not is_expired(tokens):
-        return {"Authorization": f"Bearer {tokens['access_token']}"}
-    return {}
-
-
 def describe_tokens() -> str:
     tokens = load_tokens()
     if not tokens:

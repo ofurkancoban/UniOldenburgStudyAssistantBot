@@ -123,8 +123,6 @@ from unibot.telegram_ui import (
     _stop_loading_animation,
 )
 
-global_message_watcher = None
-global_announcement_watcher = None
 
 # Manual /check runs and the background watcher share these global caches.
 # Serialize each cache-owning scan so two overlapping checks cannot both read
@@ -880,11 +878,6 @@ async def show_last_forum_posts(update: Update, context: ContextTypes.DEFAULT_TY
     )
 
 
-async def check_new_files(bot, chat_id, silent: bool = False):
-    """Wrapper for parallel file checking"""
-    return await check_new_files_parallel(bot, chat_id, silent)
-
-
 async def _list_course_files_recursive(cid: str, session, list_folder) -> list[dict]:
     """List every file in a course tree, using one session for the whole scan.
 
@@ -1400,23 +1393,12 @@ async def check_new_forum_posts_parallel(bot, chat_id, silent: bool = False, cou
         return await _check_new_forum_posts_parallel_unlocked(bot, chat_id, silent, courses)
 
 
-async def check_new_forum_posts(bot, chat_id, silent: bool = False):
-    """Wrapper"""
-    return await check_new_forum_posts_parallel(bot, chat_id, silent)
-
-
 # ── watcher loop ───────────────────────────────────────────────────────────────
 
-
-CACHE_FILE = "messages_cache.json"
 
 # ───────────────────────────────────────────────
 # MAIN MESSAGE CHECK (same logic as file watcher)
 # ───────────────────────────────────────────────
-
-# Simple helpers for messages_cache.json file
-MSG_CACHE_FILE = "messages_cache.json"
-MAX_CACHE_SIZE = 200  # upper limit to avoid bloating cache
 
 
 # ───────────────────────────────────────────────

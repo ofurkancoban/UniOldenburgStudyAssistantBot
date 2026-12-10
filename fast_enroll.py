@@ -24,9 +24,7 @@ BASE_URL = "https://elearning.uni-oldenburg.de"
 TZ_BERLIN = ZoneInfo("Europe/Berlin")
 PENDING_FILE = "fastenroll_pending.json"
 
-TOKEN_RE = re.compile(r'name="security_token"\s+value="([^"]+)"')
 TITLE_RE = re.compile(r'<title>([^<]*)</title>')
-CLOCK_RE = re.compile(r'data-timestamp="([^"]+)"')
 
 # How long before the target time to fetch a fresh CSRF token.
 TOKEN_REFRESH_LEAD = 5.0

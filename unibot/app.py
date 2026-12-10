@@ -30,7 +30,7 @@ from telegram.ext import (
 from telegram.error import BadRequest, Forbidden, NetworkError, TelegramError
 
 
-from unibot import db, state
+from unibot import state
 
 
 class UserUpdateProcessor(BaseUpdateProcessor):
@@ -75,7 +75,7 @@ from unibot.config import (
     validate_settings,
 )
 from unibot.storage import close_shared_http, link_cache
-from unibot.telegram_ui import TelegramSafetyLimiter, _show_typing
+from unibot.telegram_ui import TelegramSafetyLimiter
 from unibot.auth import (
     ACTIVE,
     _authorization_gate,
@@ -85,13 +85,12 @@ from unibot.auth import (
     close_all_sessions,
     pick_watcher_session,
     login_command,
-    login_studip,
     is_user_allowed,
     lifecycle_state,
     logout_command,
     release_instance_lock,
 )
-from unibot.studip_api import get_studip_user_profile, list_courses
+from unibot.studip_api import get_studip_user_profile
 from unibot.documents import handle_file_audio_summary
 from unibot.weather import handle_set_weather_location
 from unibot.food_alarm import handle_food_alarm
@@ -220,7 +219,6 @@ from unibot.system import (
     status_command,
 )
 from unibot.menus import (
-    _send_courses_menu,
     cancel_pending_step,
     handle_change_semester,
     handle_course_noop,
@@ -242,66 +240,6 @@ start_in_progress: set[int] = set()  # chat_id currently running /start
 
 
 # ── BEGIN FLOW (login + course list) ──────────────────────────────────────────
-async def _run_begin_flow(message, user, context: ContextTypes.DEFAULT_TYPE):
-    chat_id = message.chat.id
-    if chat_id in start_in_progress:
-        return
-    start_in_progress.add(chat_id)
-
-    temp_message = None
-
-    try:
-        # TEMPORARY MESSAGE
-        temp_message = await message.reply_text("🚀 Starting Stud.IP Bot...")
-        await _show_typing(message)
-
-        # Loading animasyonu
-        steps = [
-            "🚀 Starting Stud.IP Bot.",
-            "🚀 Starting Stud.IP Bot..",
-            "🚀 Starting Stud.IP Bot...",
-            "🔐 Logging in...",
-            "📚 Fetching courses..."
-        ]
-
-        for step in steps:
-            await temp_message.edit_text(step)
-            await asyncio.sleep(0.5)
-
-        # Actual operations
-        await login_studip()
-        if not is_user_allowed(user.id) or not db.private_context_is_current(user.id):
-            try:
-                await temp_message.delete()
-            except TelegramError as ignored_error:
-                logging.info("Ignored a failed best-effort step: %s: %s", type(ignored_error).__name__, ignored_error)
-            return
-        courses = await list_courses()
-        if not is_user_allowed(user.id) or not db.private_context_is_current(user.id):
-            try:
-                await temp_message.delete()
-            except TelegramError as ignored_error:
-                logging.info("Ignored a failed best-effort step: %s: %s", type(ignored_error).__name__, ignored_error)
-            return
-
-        # DELETE TEMPORARY MESSAGE!
-        await temp_message.delete()
-
-        # Show course menu
-        await _send_courses_menu(message, courses)
-
-    except Exception as e:
-        logging.warning("Courses menu failed", exc_info=True)
-        if temp_message:
-            try:
-                await temp_message.delete()
-            except TelegramError as ignored_error:
-                logging.info("Ignored a failed best-effort step: %s: %s", type(ignored_error).__name__, ignored_error)
-        await message.reply_text(f"❌ Error: {str(e)}")
-
-    finally:
-        if chat_id in start_in_progress:
-            start_in_progress.discard(chat_id)
 
 
 def register_handlers(app) -> None:
@@ -485,7 +423,6 @@ async def _handle_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 # ── MAIN ──────────────────────────────────────────────────────────────────────
-
 
 
 async def main():

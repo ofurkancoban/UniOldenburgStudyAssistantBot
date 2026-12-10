@@ -436,7 +436,6 @@ def close() -> None:
         _conn_path = None
 
 
-
 BACKUP_DIR = "backups"
 BACKUP_KEEP = 7
 _BACKUP_LOCK = threading.Lock()
@@ -1008,7 +1007,6 @@ def bootstrap_admins(admin_ids: set[int]) -> None:
         upsert_user(telegram_id=aid, role="admin", is_active=1)
 
 
-
 # ── Course registry (global_courses / user_courses) ───────────────────────────
 
 COURSE_PREF_COLUMNS = ("is_muted", "notify_files", "notify_announcements", "notify_forum", "format")
@@ -1171,15 +1169,6 @@ def _set_course_pref(user_id: int, course_id: str, column: str, value) -> bool:
             (value, user_id, course_id),
         )
     return cur.rowcount > 0
-
-
-def registry_counts() -> dict:
-    """{"courses": unique followed courses, "pairs": user-course pairs}."""
-    with _lock:
-        conn = _connection()
-        courses = conn.execute("SELECT COUNT(DISTINCT course_id) FROM user_courses").fetchone()[0]
-        pairs = conn.execute("SELECT COUNT(*) FROM user_courses").fetchone()[0]
-    return {"courses": courses, "pairs": pairs}
 
 
 def privacy_counts() -> dict:

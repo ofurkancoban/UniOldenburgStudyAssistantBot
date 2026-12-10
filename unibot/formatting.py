@@ -3,15 +3,11 @@
 Part of the unibot package (split out of the former single-file studip_bot.py).
 """
 
-import hashlib
 import html
-import logging
 import re
 import uuid
 from datetime import datetime
-from typing import Any
 
-from bs4 import BeautifulSoup
 
 
 TELEGRAM_HTML_LIMIT = 4000  # under Telegram's 4096 characters per message
@@ -169,11 +165,6 @@ def _short_id() -> str:
     return str(uuid.uuid4())[:8]
 
 
-def get_deterministic_hash(text: str) -> str:
-    """Return a deterministic hex hash of the given string."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-
-
 def parse_date_safe(date_str: str | None) -> datetime:
     """Safely parse various date formats into a datetime object."""
     if not date_str:
@@ -194,89 +185,6 @@ def parse_date_safe(date_str: str | None) -> datetime:
             continue
 
     return datetime.min
-
-
-def _parse_tooltip_fields(tip_html: str) -> dict:
-    """Extract Title, Beginning, End, and Location from tooltip/aria text."""
-    if not tip_html:
-        return {}
-    
-    # Unescape and clean
-    tip_html = html.unescape(tip_html)
-    
-    res: dict[str, Any] = {}
-    # Try as HTML first
-    if "<" in tip_html and ">" in tip_html:
-        try:
-            tip = BeautifulSoup(tip_html, "html.parser")
-            h4 = tip.find("h4")
-            if h4:
-                res["title"] = h4.get_text(" ", strip=True)
-
-            # Location (HTML)
-            loc_div = None
-            for div in tip.find_all("div"):
-                if div:
-                    b = div.find("b")
-                    if b and b.get_text(strip=True).lower() in {"location:", "ort:", "room:", "yer:"}:
-                        loc_div = div
-                        break
-            if loc_div:
-                b = loc_div.find("b")
-                if b and b.next_sibling:
-                    loc_text = str(b.next_sibling).strip()
-                else:
-                    loc_text = loc_div.get_text(" ", strip=True)
-                    loc_text = re.sub(r"^(Location|Ort|Room|Yer)\s*:\s*", "", loc_text, flags=re.I).strip()
-                res["location"] = loc_text
-        except Exception as e:
-            logging.debug("HTML tooltip parsing failed: %s", e)
-    
-    def _try_parse_dt(s: str) -> datetime | None:
-        if not s:
-            return None
-        s = re.sub(r"\b(CEST|CET|UTC|GMT)\b", "", s or "", flags=re.I).strip()
-        fmts = [
-            "%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M",
-            "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
-            "%a %d %b %Y %H:%M:%S", "%a %d %b %Y %H:%M",
-            "%A %d %B %Y %H:%M:%S", "%A %d %B %Y %H:%M",
-        ]
-        s = re.sub(r"^[A-Za-z]+,\s*", "", s).strip()
-        for fmt in fmts:
-            try:
-                return datetime.strptime(s, fmt)
-            except ValueError as ignored_error:
-                logging.info("Ignored a failed best-effort step: %s: %s", type(ignored_error).__name__, ignored_error)
-        return None
-
-    # Text-based fallback
-    try:
-        soup_text = BeautifulSoup(tip_html, "html.parser")
-        plain_text = soup_text.get_text("\n", strip=True)
-        
-        if not res.get("title"):
-            lines = [l.strip() for l in plain_text.split("\n") if l.strip()]
-            if lines:
-                res["title"] = lines[0]
-
-        # Beginning / End
-        m_b = re.search(r"(Beginning|Beginn|Start)\s*:\s*([^\n,]+)", plain_text, flags=re.I)
-        m_e = re.search(r"(End|Ende|Finish)\s*:\s*([^\n,]+)", plain_text, flags=re.I)
-        if m_b:
-            res["start"] = _try_parse_dt(m_b.group(2))
-        if m_e:
-            res["end"] = _try_parse_dt(m_e.group(2))
-            
-        # Location (Plain Text)
-        if not res.get("location"):
-            m_l = re.search(r"(Location|Ort|Room|Yer)\s*:\s*([^\n]+)", plain_text, flags=re.I)
-            if m_l:
-                res["location"] = m_l.group(2).strip()
-    except Exception as e:
-        logging.debug("Text tooltip parsing failed: %s", e)
-
-    return res
 
 
 def _status_emoji(status: str) -> str:

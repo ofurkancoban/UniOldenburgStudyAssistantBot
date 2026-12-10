@@ -116,7 +116,6 @@ from unibot.system import build_status_view, status_command
 
 
 user_courses: dict[int, str] = {}  # user_id -> cid
-START_MENU_DEDUP_SECONDS = 30
 
 
 def _status_group_view(group: str, user_id: Optional[int] = None, weather: Optional[dict] = None) -> tuple:

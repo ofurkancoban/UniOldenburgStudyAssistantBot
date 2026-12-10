@@ -40,7 +40,6 @@ CAMPUS_INFO: dict[str, dict[str, Any]] = {
 # Haarentor <-> Wechloy door to door; a bike rider takes the bus when it rains.
 TRAVEL_MINUTES = {"bike": 15, "bus": 20}
 TRAVEL_ICONS = {"bike": "🚲", "bus": "🚌"}
-CAMPUS_TRAVEL_MINUTES = TRAVEL_MINUTES["bus"]  # when nothing is known about the student
 
 
 def travel_for(mode: str = "bus", wet: bool = False) -> dict:
