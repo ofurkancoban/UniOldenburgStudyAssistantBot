@@ -67,7 +67,7 @@ QUESTIONS = (
     ("campus_anchor", "🏫 Home campus",
      "Used for the mensa when your classes don't say where you are.", False),
     ("diet", "🍽️ Diet",
-     "The lunch pick in the morning summary and \"What should I eat?\" only show what fits.", False),
+     "The lunch pick in the morning summary, \"What should I eat?\" and the ⏰ Food Alarm only show what fits.", False),
     ("morning_time", "🌅 Morning summary",
      "Your day in one message: weather, classes, free time, mensa and exams. Finer times in /settings.",
      False),
