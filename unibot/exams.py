@@ -1004,10 +1004,6 @@ async def exams_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logging.info("Ignored a failed best-effort step: %s: %s", type(ignored_error).__name__, ignored_error)
 
 
-# Course file types the catch-up buttons offer.
-STUDY_PLAN_SUPPORTED_EXTENSIONS = (".pdf", ".pptx", ".html")
-
-
 # Exam dates used to be read from course files (syllabus, slides) as well;
 # that feature was removed. Its stored data is dropped once at startup.
 RETIRED_EXAM_FILE_CACHE_PATH = "exam_file_cache.json"

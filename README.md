@@ -44,7 +44,7 @@ Every request to a university host goes through one transport (`studip_http.py` 
 ### 📊 Real-time Monitoring (Unified Watcher)
 The bot runs a state-of-the-art background loop that tracks:
 *   **📢 Announcements**: Instant forwarding of course updates and news.
-*   **📁 File Manager**: Detects new uploads. Download files **directly** with one click.
+*   **📁 File Manager**: Detects new uploads. Download files **directly** with one click. A course is scanned once with one member's account and the alert (with the file) goes to everyone following it, so folders only some members see (hand-in, group, hidden and timed folders) are left out of that scan.
 *   **💬 Forum Discussions**: Stay in the loop with new posts and full conversation history.
 *   **📨 Direct Messages**: Never miss an important message from lecturers or peers. The inbox is checked every 60 seconds on its own, so a new message usually reaches Telegram within about a minute.
 *   **🟢 WhatsApp Integration**: Forward any announcement or message directly to a target WhatsApp group with the tap of a button. The bot runs a local Node.js microservice to handle secure WhatsApp sessions.

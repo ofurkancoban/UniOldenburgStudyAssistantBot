@@ -113,6 +113,7 @@ from unibot.studip_api import (
     _list_courses_api,
     _list_files_api,
     _list_files_html,
+    is_shared_folder,
     studip_api_get,
 )
 from unibot.telegram_ui import (
@@ -890,6 +891,11 @@ async def _list_course_files_recursive(cid: str, session, list_folder) -> list[d
     A folder that cannot be listed makes the course scan incomplete. Callers
     then keep the previous cache snapshot instead of treating a partial tree
     as deleted files.
+
+    The result goes to every follower of the course (alerts with the file
+    itself, the last-files view), so folders only some members see are left
+    out (is_shared_folder: hand-in, group, hidden and timed folders): the
+    scanning member's own submissions or group files must not reach the rest.
     """
     visited_folders: set[str] = set()
     files: list[dict] = []
@@ -909,6 +915,8 @@ async def _list_course_files_recursive(cid: str, session, list_folder) -> list[d
             if item.get("type") == "file":
                 files.append(item)
             elif item.get("type") == "folder":
+                if not is_shared_folder(item):
+                    continue
                 child_url = _normalize_url(item.get("url"))
                 if child_url is None:
                     raise StudipApiError(

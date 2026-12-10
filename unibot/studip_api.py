@@ -752,8 +752,8 @@ async def _list_courses_api(
 
 # Folder types that only some members of a course see (staff only, one group, hand-in
 # folders, before their release time). What a scan shared with every follower reads
-# (the search index, topics, workload) must not include them: the scanning member may
-# be the one person allowed to see such a folder. A folder without a known type (the
+# (the file watcher's alerts and last-files view) must not include them: the scanning
+# member may be the one person allowed to see such a folder. A folder without a known type (the
 # HTML fallback gives none) is kept, as before.
 RESTRICTED_FOLDER_TYPES = frozenset({
     "PermissionEnabledFolder", "HiddenFolder", "CourseGroupFolder", "HomeworkFolder", "TimedFolder",

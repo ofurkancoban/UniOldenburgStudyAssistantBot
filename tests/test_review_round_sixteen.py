@@ -42,6 +42,25 @@ class SharedScanFolderTests(unittest.TestCase):
         for kind in ("StandardFolder", "MaterialFolder", "RootFolder", "CourseTopicFolder", None):
             self.assertTrue(studip_api.is_shared_folder(_folder("x", kind)), kind)
 
+    def test_the_file_watcher_leaves_them_out(self):
+        # its listing goes to every follower, with the file itself
+        from unibot import monitoring
+        tree = {None: [_file("syllabus.pdf"), _folder("week1", "StandardFolder"),
+                       _folder("hand-in", "HomeworkFolder"), _folder("group A", "CourseGroupFolder")],
+                "https://x/week1": [_file("slides1.pdf")],
+                "https://x/hand-in": [_file("my_solution.pdf")],
+                "https://x/group A": [_file("group_notes.pdf")]}
+        visited = []
+        lister = self._lister(tree)
+
+        async def list_folder(cid, folder_url=None, session=None):
+            visited.append(folder_url)
+            return await lister(cid, folder_url, session=session)
+
+        with mock.patch.object(monitoring, "_normalize_url", lambda url: url):
+            files = asyncio.run(monitoring._list_course_files_recursive("c1", object(), list_folder))
+        self.assertEqual(sorted(f["name"] for f in files), ["slides1.pdf", "syllabus.pdf"])
+        self.assertEqual(visited, [None, "https://x/week1"])  # the restricted folders are not even opened
 
     def test_the_students_own_browsing_still_lists_everything(self):
         async def get_all(path, params=None, session=None, user_id=None):
