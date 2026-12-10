@@ -55,6 +55,7 @@ from unibot.studip_api import (
     _api_berlin,
     _api_html_to_text,
     _api_rel_id,
+    access_denied,
     studip_api_get,
     studip_api_get_all,
     studip_api_user_id,
@@ -473,6 +474,25 @@ async def fetch_user_schedule_api(timestamp: Optional[int] = None, user_id: Opti
 USER_EVENTS_WINDOW_DAYS = 14  # how far ahead one /users/{id}/events request looks
 EXTRA_COURSE_EVENTS_CACHE_SECONDS = 600  # dates of courses outside the weekly timetable
 _COURSE_EVENTS_CACHE: dict[str, tuple[float, list]] = {}  # cid -> (expires at, /courses/{cid}/events data)
+COURSE_EVENTS_REFUSED_SECONDS = 6 * 3600  # a course whose dates a student may not read is asked again after this
+_COURSE_EVENTS_REFUSED: dict[tuple[int, str], float] = {}  # (student, cid) -> until when its dates count as none
+
+
+def _events_refused(owner_id, cid: str) -> bool:
+    return owner_id is not None and _COURSE_EVENTS_REFUSED.get((owner_id, cid), 0.0) > time.time()
+
+
+def _note_events_refused(owner_id, cid: str, exc: BaseException) -> bool:
+    """True when Stud.IP refused this student the course's dates (HTTP 403/404):
+    the course then has no dates for them for a while, which is a complete
+    answer, not a failed read to retry every few seconds."""
+    if owner_id is None or not access_denied(exc):
+        return False
+    if (owner_id, cid) not in _COURSE_EVENTS_REFUSED or not _events_refused(owner_id, cid):
+        logging.info("Dates of course %s are not readable for a student (%s); asking again in %s hours",
+                     cid, exc, COURSE_EVENTS_REFUSED_SECONDS // 3600)
+    _COURSE_EVENTS_REFUSED[(owner_id, cid)] = time.time() + COURSE_EVENTS_REFUSED_SECONDS
+    return True
 
 
 class CalendarEvents(list):
@@ -522,16 +542,6 @@ async def _get_calendar_events_api(week_start, days: int = 7, user_id: Optional[
             return "ongoing"
         return "upcoming"
 
-    # 1. Fetch concrete course-events for all schedule courses in parallel
-    async def _fetch_course_evs(cid: str) -> tuple[str, list]:
-        try:
-            data, _ = await studip_api_get_all(f"/courses/{cid}/events", session=session, user_id=user_id)
-            return cid, data
-        except Exception as exc:
-            logging.warning("_get_calendar_events_api: /courses/%s/events unavailable: %s", cid, exc)
-            events.complete = False
-            return cid, []
-
     # Courses outside the weekly timetable (/users/{id}/schedule lists only regular
     # slots) keep their dates as single appointments: a mentor programme, a block
     # seminar, a colloquium. Their dates are read too, from a short-lived cache.
@@ -541,15 +551,31 @@ async def _get_calendar_events_api(week_start, days: int = 7, user_id: Optional[
     owned = student_courses(owner_id) if owner_id is not None else dict(state.courses_map)
     extra_ids = set(owned) - course_ids
 
+    # 1. Fetch concrete course-events for all schedule courses in parallel
+    async def _fetch_course_evs(cid: str) -> tuple[str, list]:
+        if _events_refused(owner_id, cid):
+            return cid, []
+        try:
+            data, _ = await studip_api_get_all(f"/courses/{cid}/events", session=session, user_id=user_id)
+            return cid, data
+        except Exception as exc:
+            if not _note_events_refused(owner_id, cid, exc):
+                logging.warning("_get_calendar_events_api: /courses/%s/events unavailable: %s", cid, exc)
+                events.complete = False
+            return cid, []
+
     async def _fetch_extra_course_evs(cid: str) -> tuple[str, list]:
         cached = _COURSE_EVENTS_CACHE.get(cid)
         if cached and cached[0] > time.time():
             return cid, cached[1]
+        if _events_refused(owner_id, cid):
+            return cid, []
         try:
             data, _ = await studip_api_get_all(f"/courses/{cid}/events", session=session, user_id=user_id)
         except Exception as exc:
-            logging.warning("_get_calendar_events_api: /courses/%s/events unavailable: %s", cid, exc)
-            events.complete = False
+            if not _note_events_refused(owner_id, cid, exc):
+                logging.warning("_get_calendar_events_api: /courses/%s/events unavailable: %s", cid, exc)
+                events.complete = False
             return cid, []
         _COURSE_EVENTS_CACHE[cid] = (time.time() + EXTRA_COURSE_EVENTS_CACHE_SECONDS, data)
         return cid, data
@@ -2029,7 +2055,8 @@ async def check_course_session_changes(bot, now: Optional[datetime] = None, forc
         async with semaphore:
             try:
                 (raw, _meta), _used = await course_registry.scan_with_failover(
-                    cid, scanner, lambda sess: studip_api_get_all(f"/courses/{cid}/events", session=sess))
+                    cid, scanner, lambda sess: studip_api_get_all(f"/courses/{cid}/events", session=sess),
+                    area="sessions")
                 return raw
             except Exception as exc:
                 logging.debug("Course sessions of %s unavailable: %s", cid, exc)

@@ -258,7 +258,7 @@ async def _list_courses_html_unlocked(
             async with await session.get(url) as r:
                 html_text = await r.text()
                 if r.status != 200:
-                    raise StudipApiError(f"course page answered HTTP {r.status}")
+                    raise StudipApiError(f"course page answered HTTP {r.status}", status=r.status)
         except Exception as e:
             logging.error("Failed to fetch %s: %s", redact_url(url), e)
             if isinstance(e, StudipApiError):
@@ -480,7 +480,20 @@ _FOLDER_ID_RE = re.compile(r"files/index/([0-9a-f]{32})")
 
 
 class StudipApiError(Exception):
-    pass
+    """A Stud.IP request that failed; `status` is the HTTP status when it answered."""
+
+    def __init__(self, message: str, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
+
+
+ACCESS_DENIED_STATUSES = (403, 404)
+
+
+def access_denied(exc: BaseException) -> bool:
+    """Stud.IP refused this one course or area to this account (not allowed, or
+    the area is switched off): not a sign that the session itself is broken."""
+    return getattr(exc, "status", None) in ACCESS_DENIED_STATUSES
 
 
 async def studip_api_get(path: str, params: Optional[dict] = None, session: Any = None,
@@ -522,7 +535,7 @@ async def studip_api_get(path: str, params: Optional[dict] = None, session: Any 
                 return await studip_api_get(path, params, session=session, user_id=user_id,
                                             _oauth_retry=False, _session_retry=False)
     if status != 200:
-        raise StudipApiError(f"{path}: HTTP {status}")
+        raise StudipApiError(f"{path}: HTTP {status}", status=status)
     try:
         document = json.loads(text)
     except ValueError as e:
@@ -840,7 +853,7 @@ async def _list_files_html(cid, folder_url=None, session=None, user_id=None):
         raise
 
     if resp.status != 200:
-        raise StudipApiError(f"course files page answered HTTP {resp.status}")
+        raise StudipApiError(f"course files page answered HTTP {resp.status}", status=resp.status)
     if "loginform" in html_text.lower():
         raise StudipApiError("course files page returned the login form")
 

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
@@ -85,18 +85,30 @@ async def check_public_pages(http: aiohttp.ClientSession) -> dict:
     return results
 
 
+SPEISEPLAN_MARKERS = ("gruppenkopf", "preise-head")
+SPEISEPLAN_CLOSED_MARKER = "nodata"  # a closed day (weekend, holiday): "This canteen is closed on this day."
+SPEISEPLAN_DAYS_TRIED = 16  # longer than the Christmas closure
+
+
 async def _check_speiseplan(http: aiohttp.ClientSession) -> tuple[bool, str]:
-    day = datetime.now(TZ_BERLIN).strftime("%Y-%m-%d")
+    """The menu of the next open day must still have the parser's markers. A
+    closed day (weekend, holiday) is a short "closed" note, so the days after
+    it are tried; a stretch with no open day at all is reported as such."""
+    today = datetime.now(TZ_BERLIN).date()
     try:
-        async with http.post(SPEISEPLAN_URL, headers=UA, data={
-                "func": "make_spl", "locId": "2", "date": day, "lang": "en",
-                "startThisWeek": day, "startNextWeek": day}) as resp:
-            body = (await resp.text(errors="replace"))[:600_000]
-            if resp.status != 200:
-                return False, f"answered HTTP {resp.status}"
-            # the header rows are there even on a day with no meals (weekend, holiday)
-            missing = [m for m in ("gruppenkopf", "preise-head") if m not in body]
+        for offset in range(SPEISEPLAN_DAYS_TRIED):
+            day = (today + timedelta(days=offset)).strftime("%Y-%m-%d")
+            async with http.post(SPEISEPLAN_URL, headers=UA, data={
+                    "func": "make_spl", "locId": "2", "date": day, "lang": "en",
+                    "startThisWeek": day, "startNextWeek": day}) as resp:
+                body = (await resp.text(errors="replace"))[:600_000]
+                if resp.status != 200:
+                    return False, f"answered HTTP {resp.status}"
+            if SPEISEPLAN_CLOSED_MARKER in body and not any(m in body for m in SPEISEPLAN_MARKERS):
+                continue  # closed that day
+            missing = [m for m in SPEISEPLAN_MARKERS if m not in body]
             return (False, "the page changed, no longer contains: " + ", ".join(missing)) if missing else (True, "OK")
+        return False, f"no menu for any of the next {SPEISEPLAN_DAYS_TRIED} days"
     except Exception as e:
         return False, f"unreachable ({type(e).__name__})"
 

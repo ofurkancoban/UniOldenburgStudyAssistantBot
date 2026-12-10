@@ -243,7 +243,7 @@ class FirstScanBaselineTests(unittest.TestCase):
 
     def setUp(self):
         for p in (mock.patch.object(monitoring.course_registry, "scan_with_failover",
-                                    lambda cid, primary, fetch: _scan(fetch, cid, primary)),
+                                    lambda cid, primary, fetch, area=None: _scan(fetch, cid, primary)),
                   mock.patch.object(monitoring.course_registry, "record_scan", lambda *a, **k: None)):
             p.start()
             self.addCleanup(p.stop)

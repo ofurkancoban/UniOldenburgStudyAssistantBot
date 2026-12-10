@@ -318,7 +318,7 @@ class PersonalRecordTests(SharedCacheMixin, unittest.TestCase):
         async def get_all(path, session=None, **kwargs):
             return feeds[path.split("/")[2]], None
 
-        async def scan(cid, primary, fetch):
+        async def scan(cid, primary, fetch, area=None):
             return await fetch(primary), primary
 
         fan_outs: list = []

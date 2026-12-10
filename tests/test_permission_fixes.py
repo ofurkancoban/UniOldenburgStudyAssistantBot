@@ -217,7 +217,7 @@ class RescanFixTests(unittest.TestCase):
         from unibot import course_registry, monitoring, schedule
         cache = {schedule.COURSE_SESSION_STATE_KEY: {"c1": {"e1": {"ts": int(time.time())}}}}
 
-        async def scan(cid, primary, fetch):
+        async def scan(cid, primary, fetch, area=None):
             raise RuntimeError("Stud.IP down")
 
         with mock.patch.object(monitoring, "watched_courses", mock.AsyncMock(return_value=[("One", "c1", "s")])), \

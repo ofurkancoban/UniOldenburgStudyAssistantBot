@@ -493,6 +493,38 @@ class CanaryTests(unittest.TestCase):
         self.assertIn("gruppenkopf", results["Mensa menu widget"][1])
         self.assertTrue(results["NetIQ login page"][0])
 
+    def test_a_closed_canteen_day_is_skipped_not_reported(self):
+        closed = "<div class='container-fluid'><div class='row nodata'>This canteen is closed on this day.</div></div>"
+        open_day = "<table><tr class='gruppenkopf'></tr><th class='preise-head'></th><div class='splMeal'></div></table>"
+        asked = []
+
+        class Resp:
+            def __init__(self, body):
+                self.status, self._body = 200, body
+
+            async def text(self, errors="strict"):
+                return self._body
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class Http:
+            def __init__(self, pages):
+                self.pages = pages
+
+            def post(self, url, data=None, **kw):
+                asked.append(data["date"])
+                return Resp(self.pages.pop(0) if self.pages else closed)
+
+        self.assertEqual(asyncio.run(self.canary._check_speiseplan(Http([closed, closed, open_day]))), (True, "OK"))
+        self.assertEqual(len(asked), 3)  # Saturday, Sunday, then Monday
+        ok, detail = asyncio.run(self.canary._check_speiseplan(Http([])))
+        self.assertFalse(ok)
+        self.assertIn("no menu for any of the next", detail)
+
     # ── the account ────────────────────────────────────────────────────────
     def test_the_verifiers_accept_good_pages_and_reject_changed_ones(self):
         c = self.canary

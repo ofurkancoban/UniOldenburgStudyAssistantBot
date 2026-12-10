@@ -37,11 +37,12 @@ from unibot import db, state
 from unibot.auth import ACTIVE, has_stored_login, is_user_allowed, lifecycle_state
 from unibot.formatting import TELEGRAM_HTML_LIMIT, _telegram_length, truncate_html
 from unibot.preferences import DIGEST_HOUR, get_pref, in_quiet_hours, morning_send_time
-from unibot.studip_api import BASE_URL
+from unibot.studip_api import BASE_URL, access_denied
 from unibot.storage import has_course_access
 from unibot.telegram_ui import WA_FORWARD_CALLBACK_PREFIX, broadcast_targets, markup_for
 
 SCANNER_FAILURE_COOLDOWN = 3600
+CLOSED_AREA_RETRY = 6 * 3600  # an area every member was refused is read again after this
 KIND_COLUMN = {
     "files": "notify_files",
     "announcements": "notify_announcements",
@@ -60,6 +61,7 @@ _candidates: dict[str, list] = {}
 _rotation: dict[str, int] = {}
 # uid -> time of the last failed scan with that user's session
 _failed_at: dict[int, float] = {}
+_closed_until: dict[tuple[str, str], float] = {}  # (course, area) -> when to try again
 # counters of the last sync, for the digest
 last_stats: dict = {}
 # scans handed over to another member since the last digest
@@ -68,6 +70,13 @@ failover_count = 0
 
 class ScanFailed(Exception):
     """A scan result that means the session cannot read the course."""
+
+
+class AreaClosed(Exception):
+    """Every member was refused this area of the course (HTTP 403/404) a short
+    while ago: it is left alone until CLOSED_AREA_RETRY has passed. Quiet, like
+    a host cooldown: the callers skip the course without a warning."""
+    quiet = True
 
 
 def _uid_of(session) -> Optional[int]:
@@ -116,6 +125,11 @@ def set_candidates(cid: str, candidates: list) -> None:
             continue
         seen.add(id(sess))
         unique.append((uid, sess))
+    known = {uid for uid, _sess in _candidates.get(cid) or []}
+    if any(uid not in known for uid, _sess in unique):
+        # a new member may be allowed what the others were refused
+        for key in [key for key in _closed_until if key[0] == cid]:
+            _closed_until.pop(key, None)
     _candidates[cid] = unique
 
 
@@ -173,12 +187,21 @@ def failover_order(cid: str, primary, now: Optional[float] = None) -> list:
     return order
 
 
-async def scan_with_failover(cid: str, primary, fetch: Callable[..., Awaitable]):
+async def scan_with_failover(cid: str, primary, fetch: Callable[..., Awaitable], area: Optional[str] = None):
     """fetch(session) with the course's scanner, handing over to the next
     member when it raises. Returns (result, session that succeeded); re-raises
-    the last error when every member failed."""
+    the last error when every member failed.
+
+    A refusal of this one course (HTTP 403/404: no access, or the area is
+    switched off) says nothing about the session, so it does not count against
+    the scanner. With `area` given ("files", "forum", ...), an area every
+    member was refused is not asked again for CLOSED_AREA_RETRY (AreaClosed)."""
     global failover_count
+    now = time.time()
+    if area and _closed_until.get((cid, area), 0.0) > now:
+        raise AreaClosed(f"{area} of course {cid} was refused to every member")
     last_error: Optional[BaseException] = None
+    refused_only = True
     for sess in failover_order(cid, primary):
         uid = _candidate_uid(cid, sess)
         if not _can_scan_course(uid, cid):
@@ -191,6 +214,10 @@ async def scan_with_failover(cid: str, primary, fetch: Callable[..., Awaitable])
                 # credentials; another session would hit the same cooldown.
                 raise
             last_error = e
+            if access_denied(e):
+                logging.info("Scanner %s may not read course %s (%s), trying the next member", _uid_of(sess), cid, e)
+                continue
+            refused_only = False
             report_failure(sess)
             logging.warning("Scanner %s failed for course %s (%s), trying the next member",
                             _uid_of(sess), cid, e)
@@ -200,12 +227,18 @@ async def scan_with_failover(cid: str, primary, fetch: Callable[..., Awaitable])
         if not _can_scan_course(uid, cid):
             continue
         report_success(sess)
+        if area:
+            _closed_until.pop((cid, area), None)
         if sess is not primary:
             failover_count += 1
             logging.info("Course %s scanned by member %s after a failover", cid, _uid_of(sess))
         return result, sess
     if last_error is None:
         raise ScanFailed(f"no session can scan course {cid}")
+    if area and refused_only:
+        _closed_until[(cid, area)] = now + CLOSED_AREA_RETRY
+        logging.warning("Course %s: the %s area is refused to every member (%s); trying again in %s hours",
+                        cid, area, last_error, CLOSED_AREA_RETRY // 3600)
     raise last_error
 
 

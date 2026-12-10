@@ -25,6 +25,7 @@ from unibot.studip_api import (
     _api_names,
     _api_rel_id,
     STUDIP_API_PAGE_LIMIT,
+    StudipApiError,
     studip_api_get,
     studip_api_get_all,
     studip_api_user_id,
@@ -322,7 +323,7 @@ async def _fetch_course_forum_strict(session, course_name: str, cid: str, known:
     url = f"{BASE_URL}/jsonapi.php/v1/courses/{cid}/forum-discussions"
     async with await session.get(url, headers=JSONAPI_HEADERS) as r:
         if r.status != 200:
-            raise RuntimeError(f"forum of {cid} answered HTTP {r.status}")
+            raise StudipApiError(f"forum of {cid} answered HTTP {r.status}", status=r.status)
         data = await r.json()
     entries = []
     for disc in data.get("data", [])[:10]:
@@ -335,7 +336,8 @@ async def _fetch_course_forum_strict(session, course_name: str, cid: str, known:
         posts_url = f"{BASE_URL}/jsonapi.php/v1/forum-discussions/{disc.get('id')}/postings?include=author"
         async with await session.get(posts_url, headers=JSONAPI_HEADERS) as r2:
             if r2.status != 200:
-                raise RuntimeError(f"postings of discussion {disc.get('id')} answered HTTP {r2.status}")
+                raise StudipApiError(f"postings of discussion {disc.get('id')} answered HTTP {r2.status}",
+                                     status=r2.status)
             posts_data = await r2.json()
         entry = _forum_thread_entry(course_name, cid, disc, posts_data)
         if entry:

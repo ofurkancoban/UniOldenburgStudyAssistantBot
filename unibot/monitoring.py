@@ -548,10 +548,13 @@ async def _check_new_announcements_parallel_unlocked(bot, chat_id, silent: bool 
             async with semaphore:
                 try:
                     found, used = await course_registry.scan_with_failover(
-                        cid, session, lambda s: _course_announcements_api(cid, course_name, session=s))
+                        cid, session, lambda s: _course_announcements_api(cid, course_name, session=s),
+                        area="announcements")
                     course_registry.record_scan(cid, used)
                     read_ok.add(cid)
                     return course_name, cid, found
+                except course_registry.AreaClosed:
+                    pass  # the API was refused a while ago: the overview page may still work
                 except Exception as e:
                     if getattr(e, "quiet", False):
                         incomplete_courses.add(cid)
@@ -564,11 +567,11 @@ async def _check_new_announcements_parallel_unlocked(bot, chat_id, silent: bool 
                     async def fetch_overview(scan_session):
                         async with await scan_session.get(url) as response:
                             if response.status != 200:
-                                raise RuntimeError(f"course overview answered HTTP {response.status}")
+                                raise StudipApiError(f"course overview answered HTTP {response.status}", status=response.status)
                             return await response.text()
 
                     html_text, used_session = await course_registry.scan_with_failover(
-                        cid, session, fetch_overview,
+                        cid, session, fetch_overview, area="overview",
                     )
                     course_registry.record_scan(cid, used_session)
 
@@ -933,18 +936,21 @@ async def _scan_course_files(course_name: str, cid: str, cache: dict, session=No
             files, used = await course_registry.scan_with_failover(
                 cid, session,
                 lambda s: _list_course_files_recursive(cid, s, _list_files_api),
+                area="files",
             )
         except Exception as e:
-            if getattr(e, "quiet", False):
+            if getattr(e, "quiet", False) and not isinstance(e, course_registry.AreaClosed):
                 if incomplete_courses is not None:
                     incomplete_courses.add(cid)
                 logging.debug("File API scan paused for %s during university host cooldown", course_name)
                 return [], False
-            logging.warning("File API failed for %s with every member (%s), falling back to the HTML page",
-                            course_name, e)
+            if not isinstance(e, course_registry.AreaClosed):  # a closed API goes straight to the page
+                logging.warning("File API failed for %s with every member (%s), falling back to the HTML page",
+                                course_name, e)
             files, used = await course_registry.scan_with_failover(
                 cid, session,
                 lambda scan_session: _list_course_files_recursive(cid, scan_session, _list_files_html),
+                area="files page",
             )
             api_ok = False
         if not files:
@@ -978,7 +984,8 @@ async def _scan_course_files(course_name: str, cid: str, cache: dict, session=No
     except Exception as e:
         if incomplete_courses is not None:
             incomplete_courses.add(cid)
-        logging.warning("Error while checking files for %s: %s", course_name, e)
+        log = logging.debug if getattr(e, "quiet", False) else logging.warning
+        log("Error while checking files for %s: %s", course_name, e)
         return [], False
 
 
@@ -1303,7 +1310,8 @@ async def _check_new_forum_posts_parallel_unlocked(bot, chat_id, silent: bool = 
             async with semaphore:
                 try:
                     entries, used = await course_registry.scan_with_failover(
-                        cid, sess, lambda s: _fetch_course_forum_strict(s, course_name, cid, known_by_course.get(cid)))
+                        cid, sess, lambda s: _fetch_course_forum_strict(s, course_name, cid, known_by_course.get(cid)),
+                        area="forum")
                 except Exception as e:
                     log = logging.debug if getattr(e, "quiet", False) else logging.warning
                     log("Forum of %s unavailable with every member: %s", course_name, e)
