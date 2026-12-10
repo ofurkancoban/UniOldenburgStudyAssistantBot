@@ -134,8 +134,11 @@ def _status_group_view(group: str, user_id: Optional[int] = None, weather: Optio
             home = commute.home_place(user_id)
             title += (f"\n🏠 Home: <b>{_h(home['label'])}</b>" if home
                       else "\n🏠 Home: <i>not set (needed for the leave-home alert)</i>")
-            rows.append([InlineKeyboardButton("🏠 Change home address or stop" if home else "🏠 Set home address or stop",
-                                              callback_data="settings|home")])
+            home_row = [InlineKeyboardButton("🏠 Change home" if home else "🏠 Set home address or stop",
+                                             callback_data="settings|home")]
+            if home:
+                home_row.append(InlineKeyboardButton("🗑️ Remove home", callback_data="settings|homeoff"))
+            rows.append(home_row)
         rows.append([InlineKeyboardButton("👔 Wardrobe & Weather", callback_data="outfit_menu")])
     elif group == "profile":
         signed_in = user_id is not None and has_stored_login(get_user_session(user_id))
@@ -1335,9 +1338,12 @@ async def handle_pending_step(update: Update, context: ContextTypes.DEFAULT_TYPE
         commute.save_home_place(user_id, place)
         await update.effective_message.reply_text(
             f"🏠 Saved: {place['label']}.\nOn days with a class on campus you'll get a message "
-            f"{commute.LEAVE_ALERT_MINUTES} minutes before you need to leave, with the bus to take. "
-            "Change or remove it under /settings → Daily life.",
-            reply_markup=get_main_keyboard())
+            f"{commute.LEAVE_ALERT_MINUTES} minutes before you need to leave, with the bus to take.\n"
+            "Change or remove it with the buttons below, or later under /status → 🌤️ Weather & Location.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🏠 Change home", callback_data="settings|home"),
+                InlineKeyboardButton("🗑️ Remove home", callback_data="settings|homeoff"),
+            ]]))
         return True
 
     if step == "weather_location":

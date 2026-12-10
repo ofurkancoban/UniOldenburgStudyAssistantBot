@@ -116,7 +116,7 @@ def privacy_view(user_id: int, now: Optional[datetime] = None, note: str = "") -
     if commute.home_place(user_id):
         text += ("\n\n<i>🏠 Your home for the leave-home alert is stored encrypted. OpenStreetMap saw what you typed "
                  "once, to find it on the map; VBN's journey planner gets it rounded to about 100 m before your "
-                 "first class. Remove it under /settings → Daily life.</i>")
+                 "first class. Remove it under /status → 🌤️ Weather &amp; Location.</i>")
     if note:
         text += f"\n\n{note}"
     rows = [

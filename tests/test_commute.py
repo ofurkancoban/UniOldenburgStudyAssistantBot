@@ -253,6 +253,11 @@ class SettingsTests(unittest.TestCase):
                 run_handler(menus.handle_pending_step, update, context)
             self.assertNotIn("pending_step", context.user_data)
             self.assertEqual(commute.home_place(UID)["label"], HOME["label"])
+            reply = message.reply_text.call_args
+            self.assertNotIn("Daily life", reply.args[0])
+            self.assertIn("Weather & Location", reply.args[0])
+            buttons = [b.callback_data for row in reply.kwargs["reply_markup"].inline_keyboard for b in row]
+            self.assertEqual(buttons, ["settings|home", "settings|homeoff"])
             text, _markup = settings_menu.life_view(UID)
             self.assertIn(HOME["label"], text)
 

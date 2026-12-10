@@ -52,8 +52,9 @@ class WeatherGroupTests(unittest.TestCase):
             self.assertIn("Home: <i>not set", text)
             self.assertIn("settings|home", _callbacks(markup))
             commute.save_home_place(UID, {"label": "Hauptbahnhof Süd, Oldenburg", "lat": 53.14, "lon": 8.22})
-            text, _ = menus._status_group_view("weather", UID, None)
+            text, markup = menus._status_group_view("weather", UID, None)
         self.assertIn("Hauptbahnhof Süd, Oldenburg", text)
+        self.assertIn("settings|homeoff", _callbacks(markup))
 
     def test_the_button_fetches_the_forecast(self):
         query = mock.MagicMock()
