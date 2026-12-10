@@ -1780,16 +1780,30 @@ def _room_line(location: str) -> str:
     return f"📍 <b>Room:</b> {html.escape(location)}\n" if location else ""
 
 
+def _relative_day(day, today) -> str:
+    """" (today)", " (tomorrow)" or " (in 9 days)", so a date two weeks out is
+    not read as today's class."""
+    days = (day - today).days
+    if days == 0:
+        return " (today)"
+    if days == 1:
+        return " (tomorrow)"
+    return f" (in {days} days)" if days > 1 else ""
+
+
 def _session_change_alert(title: str, date_str: str, cur_time: str, cur_loc: str,
-                          cur_cancelled: bool, prev: Optional[dict]) -> Optional[str]:
+                          cur_cancelled: bool, prev: Optional[dict], day_label: str = "") -> Optional[str]:
     """Alert text for an upcoming course session compared with its last seen
-    state, or None when nothing worth telling the user changed."""
+    state, or None when nothing worth telling the user changed. `day_label`
+    (see _relative_day) follows the date where the alert shows it; the stored
+    state keeps the bare date."""
     course = f"📘 <b>Course:</b> {html.escape(title)}\n"
+    shown = f"{date_str}{day_label}"
     if prev is None:
         # First sighting: only alert if already explicitly marked as cancelled
         if not cur_cancelled:
             return None
-        return _alert_box("🚫 <b>COURSE SESSION CANCELLED</b>", course, f"📅 <b>Date:</b> {date_str}\n",
+        return _alert_box("🚫 <b>COURSE SESSION CANCELLED</b>", course, f"📅 <b>Date:</b> {shown}\n",
                           f"🕒 <b>Time:</b> <code>{cur_time}</code>\n", _room_line(cur_loc))
 
     was_cancelled = bool(prev.get("is_cancelled", False))
@@ -1797,21 +1811,21 @@ def _session_change_alert(title: str, date_str: str, cur_time: str, cur_loc: str
     old_time = prev.get("time") or cur_time
     old_date = prev.get("date") or date_str
     if cur_cancelled and not was_cancelled:
-        return _alert_box("🚫 <b>COURSE SESSION CANCELLED</b>", course, f"📅 <b>Date:</b> {date_str}\n",
+        return _alert_box("🚫 <b>COURSE SESSION CANCELLED</b>", course, f"📅 <b>Date:</b> {shown}\n",
                           f"🕒 <b>Time:</b> <code>{cur_time}</code>\n", _room_line(cur_loc or old_loc))
     if cur_cancelled:
         return None
     if was_cancelled:
-        return _alert_box("🟢 <b>COURSE SESSION RESTORED</b>", course, f"📅 <b>Date:</b> {date_str}\n",
+        return _alert_box("🟢 <b>COURSE SESSION RESTORED</b>", course, f"📅 <b>Date:</b> {shown}\n",
                           f"🕒 <b>Time:</b> <code>{cur_time}</code>\n", _room_line(cur_loc or old_loc),
                           "ℹ️ <i>This previously cancelled session will take place.</i>\n")
     if old_loc and cur_loc and old_loc != cur_loc:
         return _alert_box("📍 <b>COURSE ROOM CHANGED</b>", course,
-                          f"📅 <b>Date:</b> {date_str} (<code>{cur_time}</code>)\n",
+                          f"📅 <b>Date:</b> {shown}, <code>{cur_time}</code>\n",
                           f"🚪 <b>Previous Room:</b> <s>{html.escape(old_loc)}</s>\n",
                           f"🏛️ <b>New Room:</b> <b>{html.escape(cur_loc)}</b>\n")
     if old_date != date_str or old_time != cur_time:
-        return _alert_box("⏰ <b>COURSE SESSION RESCHEDULED</b>", course, f"📅 <b>Date:</b> {date_str}\n",
+        return _alert_box("⏰ <b>COURSE SESSION RESCHEDULED</b>", course, f"📅 <b>Date:</b> {shown}\n",
                           f"🕒 <b>Previous Time:</b> <s>{html.escape(old_time)}</s>\n",
                           f"🕒 <b>New Time:</b> <b>{html.escape(cur_time)}</b>\n",
                           f"📍 <b>Room:</b> {html.escape(cur_loc or 'TBA')}\n")
@@ -1841,7 +1855,8 @@ def _diff_course_events(events: list, ev_state: dict, now: datetime) -> tuple[li
         prev = ev_state.get(ev_id)
 
         if end_dt >= now:
-            alert = _session_change_alert(clean_t, date_str, cur_time, cur_loc, cur_cancelled, prev)
+            alert = _session_change_alert(clean_t, date_str, cur_time, cur_loc, cur_cancelled, prev,
+                                          _relative_day(start_dt.date(), now.date()))
             if alert:
                 alerts.append(alert)
 
@@ -1914,6 +1929,7 @@ def _diff_timetable(old: dict, new: dict) -> list[str]:
 
 COURSE_SESSION_STATE_KEY = "course_session_state"  # {cid: {event id: entry}}, course facts only
 COURSE_SESSION_DAYS_AHEAD = 14
+BREAK_GAP_DAYS = 5  # a break run may skip a weekend plus a holiday or a day without classes
 COURSE_SESSION_SCAN_SECONDS = 20 * 60        # every course at most this often
 PERSONAL_TIMETABLE_CHECK_SECONDS = 6 * 3600  # each student's own timetable
 COURSE_SESSION_PARALLEL = 3  # courses read at the same time
@@ -1957,6 +1973,36 @@ def _course_session_events(cid: str, course_name: str, raw: list, now: datetime)
     return events
 
 
+def _break_days(course_events: dict[str, list[dict]]) -> set:
+    """Days of a lecture-free period, such as the Christmas break: Stud.IP marks
+    every session in it cancelled long in advance, so as each day comes into
+    view it is not news. A break is a run of days with sessions, at most
+    BREAK_GAP_DAYS apart (a weekend and a holiday between them), on which every
+    session of every watched course is cancelled, spanning at least two
+    courses. One course called off is still an alert, and so is a session that
+    was known first and cancelled later."""
+    days: dict = {}
+    for cid, events in course_events.items():
+        for ev in events:
+            day = days.setdefault(ev["start_dt"].date(), {"held": False, "courses": set()})
+            if ev["is_cancelled"]:
+                day["courses"].add(cid)
+            else:
+                day["held"] = True
+    result: set = set()
+    run: list = []
+    courses: set = set()
+    for day in sorted(days) + [None]:  # None closes the last run
+        if run and (day is None or days[day]["held"] or (day - run[-1]).days > BREAK_GAP_DAYS):
+            if len(courses) >= 2:
+                result.update(run)
+            run, courses = [], set()
+        if day is not None and not days[day]["held"]:
+            run.append(day)
+            courses |= days[day]["courses"]
+    return result
+
+
 async def check_course_session_changes(bot, now: Optional[datetime] = None, force: bool = False) -> dict:
     """Cancelled, restored, moved or rescheduled sessions, per course.
 
@@ -1990,17 +2036,23 @@ async def check_course_session_changes(bot, now: Optional[datetime] = None, forc
                 return None
 
     fetched = await asyncio.gather(*(fetch(cid, scanner) for _, cid, scanner in plan))
-    for (course_name, cid, _scanner), raw in zip(plan, fetched):
+    course_events = {cid: _course_session_events(cid, course_name, raw, now)
+                     for (course_name, cid, _scanner), raw in zip(plan, fetched) if raw is not None}
+    break_days = _break_days(course_events)
+    for (_name, cid, _scanner), raw in zip(plan, fetched):
         if raw is None:
             stats["failed"] += 1
             continue
         stats["courses"] += 1
-        events = _course_session_events(cid, course_name, raw, now)
+        events = course_events[cid]
         first_scan = cid not in all_state
         course_state = dict(all_state.get(cid) or {})
         changes: list[tuple[datetime, str]] = []
         for ev in events:  # one at a time, so each alert knows how close its session is
+            planned_break = ev["is_cancelled"] and ev["id"] not in course_state and ev["start_dt"].date() in break_days
             alerts, _changed = _diff_course_events([ev], course_state, now)
+            if planned_break:
+                continue  # recorded all the same, so a break session that takes place after all is news
             changes.extend((ev["start_dt"], text) for text in alerts)
         all_state[cid] = course_state
         if first_scan:
