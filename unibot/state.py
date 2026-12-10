@@ -73,7 +73,7 @@ _last_notified_studip_cookie: Optional[str] = None
 operator_contact: Optional[str] = None  # the primary administrator's @username, see auth.operator_contact
 
 
-_courses_map_built_with_prev: Optional[bool] = None  # tracks whether the shared courses_map currently reflects get_watch_previous_semester_enabled() == True/False, so it's rebuilt only when that's actually changed
+_courses_map_built_with_prev: Optional[bool] = None  # tracks whether the shared courses_map currently reflects the watch_previous_semester preference == True/False, so it's rebuilt only when that's actually changed
 _courses_map_refreshed_at: float = 0.0  # last successful watcher course-list rebuild
 _studip_api_user_id: Optional[str] = None
 _studip_user_profile: Optional[dict] = None

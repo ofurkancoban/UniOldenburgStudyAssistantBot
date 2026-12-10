@@ -426,12 +426,14 @@ class StumsReconnectNoticeTests(unittest.TestCase):
     def test_the_notice_only_comes_after_automatic_sign_in_failed_for_hours(self):
         from unibot import watcher
         import time as _time
-        for case in ("first failure", "failing for hours", "not paused"):
+        for case in ("first failure", "failing for hours", "not paused", "password asked"):
             session = _StumsSession()
             session.user_id = self.uid
             session.stums.blocked_until = 0.0 if case == "not paused" else _time.time() + 600
             if case == "failing for hours":
                 session.stums.failing_since = _time.time() - watcher.STUMS_NOTICE_AFTER_SECONDS - 60
+            if case == "password asked":  # the SSO session is over: no use waiting for hours
+                session.stums.needs_signin = _time.time()
             notice = mock.AsyncMock()
             with mock.patch.object(watcher, "check_exam_reminders", mock.AsyncMock(return_value=None)), \
                     mock.patch.object(watcher, "check_grade_reminders", mock.AsyncMock(return_value=None)), \
@@ -439,7 +441,7 @@ class StumsReconnectNoticeTests(unittest.TestCase):
                     mock.patch.object(watcher, "notify_stums_reconnect", notice):
                 with self.assertRaises(RuntimeError):
                     run_as(self.uid, watcher._run_stums_checks(mock.AsyncMock(), session, mock.AsyncMock()))
-            self.assertEqual(notice.await_count, 1 if case == "failing for hours" else 0, case)
+            self.assertEqual(notice.await_count, 1 if case in ("failing for hours", "password asked") else 0, case)
 
 
 class CookieFlagTests(unittest.TestCase):

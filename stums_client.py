@@ -81,6 +81,9 @@ STUMS_VERIFIED_SECONDS = 5 * 60  # how long a verified StuMS login is trusted wi
 
 
 STUMS_RETRY_SECONDS = 30 * 60  # pause after StuMS refused the login (a new /login retries at once)
+# pause once the university login itself asks for the password: retrying cannot help
+# before the student signs in again, which lifts it at once
+STUMS_SIGNIN_RETRY_SECONDS = 6 * 3600
 
 
 class StumsLoginUnavailable(RuntimeError):
@@ -154,11 +157,24 @@ def _stums_verified(session) -> bool:
             and bool(session.stums.referer))
 
 
+def _needs_signin(session) -> None:
+    """The university login asked for the password: the SSO session is over.
+    Background checks wait longer (only a new sign-in helps) and the watcher
+    tells the student at once instead of after hours of retries."""
+    now = time.time()
+    session.stums.blocked_until = now + STUMS_SIGNIN_RETRY_SECONDS
+    if not session.stums.needs_signin:
+        session.stums.needs_signin = now
+    if not session.stums.failing_since:
+        session.stums.failing_since = now
+
+
 def _mark_stums_verified(session, referer: str) -> str:
     session.stums.verified_at = time.time()
     session.stums.referer = referer
     session.stums.blocked_until = 0.0
     session.stums.failing_since = 0.0
+    session.stums.needs_signin = 0.0
     return referer
 
 
@@ -252,11 +268,11 @@ async def _establish_stums_session(session) -> str:
                 referer = await session.sso_handoff(SSO_ENTRY_URL, STUMS_HOST)
             except RuntimeError as e:
                 if "Interactive login required" in str(e):
-                    session.stums.blocked_until = time.time() + STUMS_RETRY_SECONDS
+                    _needs_signin(session)
                     raise StumsLoginUnavailable(
                         "StuMS needs a fresh university sign-in (the SSO session expired). "
                         "Sign in again through /login (one sign-in connects Stud.IP and StuMS); background checks "
-                        f"retry in {STUMS_RETRY_SECONDS // 60} min."
+                        f"retry in {STUMS_SIGNIN_RETRY_SECONDS // 3600} hours."
                     ) from e
                 if "Interactive login or logout active" in str(e):
                     raise RuntimeError(f"StuMS SSO handoff failed: {e}") from e
@@ -265,10 +281,11 @@ async def _establish_stums_session(session) -> str:
                 session.stums.blocked_until = time.time() + STUMS_RETRY_SECONDS
                 if "stuck at https://" in str(e) and any(
                         h in str(e) for h in ("login.uni-oldenburg.de", "auth.uni-oldenburg.de", "idp.uni-oldenburg.de")):
+                    _needs_signin(session)
                     raise StumsLoginUnavailable(
                         "StuMS sign-in stopped at the university login (the SSO session has probably expired). "
                         "Sign in again through /login (one sign-in connects Stud.IP and StuMS); background checks retry in "
-                        f"{STUMS_RETRY_SECONDS // 60} min."
+                        f"{STUMS_SIGNIN_RETRY_SECONDS // 3600} hours."
                     ) from e
                 raise RuntimeError(f"StuMS SSO handoff failed: {e}") from e
             if await _stums_logged_in(session, referer):

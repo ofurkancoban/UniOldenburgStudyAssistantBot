@@ -105,6 +105,7 @@ from unibot.studip_api import (
     BASE_URL,
     STUDIP_API_URL,
     StudipApiError,
+    access_denied,
     _api_names,
     _api_rel_id,
     _normalize_url,
@@ -946,8 +947,9 @@ async def _scan_course_files(course_name: str, cid: str, cache: dict, session=No
                 logging.debug("File API scan paused for %s during university host cooldown", course_name)
                 return [], False
             if not isinstance(e, course_registry.AreaClosed):  # a closed API goes straight to the page
-                logging.warning("File API failed for %s with every member (%s), falling back to the HTML page",
-                                course_name, e)
+                # a refusal is reported once by the course registry
+                (logging.info if access_denied(e) else logging.warning)(
+                    "File API failed for %s with every member (%s), falling back to the HTML page", course_name, e)
             files, used = await course_registry.scan_with_failover(
                 cid, session,
                 lambda scan_session: _list_course_files_recursive(cid, scan_session, _list_files_html),
@@ -985,7 +987,9 @@ async def _scan_course_files(course_name: str, cid: str, cache: dict, session=No
     except Exception as e:
         if incomplete_courses is not None:
             incomplete_courses.add(cid)
-        log = logging.debug if getattr(e, "quiet", False) else logging.warning
+        log = (logging.debug if getattr(e, "quiet", False)
+               else logging.info if access_denied(e)  # reported once by the course registry
+               else logging.warning)
         log("Error while checking files for %s: %s", course_name, e)
         return [], False
 
@@ -1314,7 +1318,9 @@ async def _check_new_forum_posts_parallel_unlocked(bot, chat_id, silent: bool = 
                         cid, sess, lambda s: _fetch_course_forum_strict(s, course_name, cid, known_by_course.get(cid)),
                         area="forum")
                 except Exception as e:
-                    log = logging.debug if getattr(e, "quiet", False) else logging.warning
+                    log = (logging.debug if getattr(e, "quiet", False)
+                           else logging.info if access_denied(e)  # reported once by the course registry
+                           else logging.warning)
                     log("Forum of %s unavailable with every member: %s", course_name, e)
                     return None
                 course_registry.record_scan(cid, used, forum_hash=course_registry.content_hash(

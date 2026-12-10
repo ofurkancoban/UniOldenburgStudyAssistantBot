@@ -887,6 +887,7 @@ class CookieStorageTests(unittest.TestCase):
             sess = studip_session.StudIPSession("", "", "", cookie_file=None, user_id=4343)
             await sess.ensure_session()
             sess.stums.verified_at, sess.stums.referer, sess.stums.blocked_until = 123.0, "https://stums.uni-oldenburg.de/qisserver/pages/cs/sys/portal/hisinoneStartPage.faces", paused
+            sess.stums.failing_since, sess.stums.needs_signin = 100.0, 110.0
             await sess.close()  # a graceful shutdown
 
         async def second_run():
@@ -902,6 +903,8 @@ class CookieStorageTests(unittest.TestCase):
             restored = asyncio.run(second_run())
             self.assertEqual((restored.verified_at, restored.referer, restored.blocked_until),
                              (123.0, "https://stums.uni-oldenburg.de/qisserver/pages/cs/sys/portal/hisinoneStartPage.faces", paused))
+            # a restart does not start the "failing for hours" count again
+            self.assertEqual((restored.failing_since, restored.needs_signin), (100.0, 110.0))
             # after a logout the state is neither kept nor written again
             db.get_user_scope(4343).delete_credentials()
             sess = studip_session.StudIPSession("", "", "", cookie_file=None, user_id=4343)

@@ -293,11 +293,12 @@ async def _run_stums_checks(bot, session, send) -> bool:
     if failed:
         if user_id is not None and session.stums.blocked_until > time.time():
             # The bot signs in again by itself every retry pause. Only when that has failed for
-            # hours is the student asked to reconnect by hand.
+            # hours is the student asked to reconnect by hand, or at once when the university
+            # login asked for the password (the SSO session is over; no retry can help).
             now = time.time()
             if not session.stums.failing_since:
                 session.stums.failing_since = now
-            elif now - session.stums.failing_since >= STUMS_NOTICE_AFTER_SECONDS:
+            if session.stums.needs_signin or now - session.stums.failing_since >= STUMS_NOTICE_AFTER_SECONDS:
                 await _guarded("StuMS reconnect notice", notify_stums_reconnect, bot, user_id)
         raise RuntimeError("StuMS check delivery or fetch failed: " + ", ".join(failed))
     return True

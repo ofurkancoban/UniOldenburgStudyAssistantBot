@@ -17,8 +17,6 @@ from studip_utils import TZ_BERLIN
 from unibot import db
 from unibot.config import PRIMARY_ADMIN_ID
 from unibot.storage import (
-    get_scan_previous_semester_enabled,
-    get_watch_previous_semester_enabled,
     get_wardrobe_feature_enabled,
 )
 
@@ -151,7 +149,6 @@ def validate(key: str, value) -> Any:
 # Settings that used to be one switch for the whole bot; the old value
 # carries over to the primary admin, everyone else starts from the default.
 _LEGACY_GLOBAL_SWITCHES = {
-    "scan_previous_semester": get_scan_previous_semester_enabled,
     "outfit": get_wardrobe_feature_enabled,
 }
 
@@ -172,10 +169,7 @@ def _initial(user_id: int) -> dict:
     for them; everyone else starts from the defaults."""
     prefs: dict = {}
     if user_id == PRIMARY_ADMIN_ID:
-        try:
-            prefs["watch_previous_semester"] = bool(get_watch_previous_semester_enabled())
-        except Exception:
-            logging.debug("No previous-semester setting to carry over", exc_info=True)
+        # the previous-semester switches do not carry over: they start off for everyone
         prefs.update(_legacy_switches())
         try:
             if db.exists("food_preferences.json"):

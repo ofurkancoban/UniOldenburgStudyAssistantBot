@@ -50,12 +50,14 @@ class SchemaTests(unittest.TestCase):
     def test_old_global_settings_carry_over_to_the_primary_admin(self):
         db.save("food_preferences.json", {"avoid_codes": ["Kn"], "avoid_keywords": ["mushroom"]})
         self.addCleanup(db.delete, "food_preferences.json")
-        with mock.patch.object(preferences, "PRIMARY_ADMIN_ID", 8010), \
-                mock.patch.object(preferences, "get_watch_previous_semester_enabled", lambda: True):
+        storage.update_general_cache({"watch_previous_semester": True, "scan_previous_semester": True})
+        self.addCleanup(storage.update_general_cache, {"watch_previous_semester": None, "scan_previous_semester": None})
+        with mock.patch.object(preferences, "PRIMARY_ADMIN_ID", 8010):
             admin = preferences.get_prefs(8010)
             other = preferences.get_prefs(8011)
-        self.assertEqual((admin["diet"], admin["food_avoid_codes"], admin["watch_previous_semester"]),
-                         ("halal", ["Kn"], True))
+        # the previous-semester switches start off for everyone, the admin too
+        self.assertEqual((admin["diet"], admin["food_avoid_codes"], admin["watch_previous_semester"],
+                          admin["scan_previous_semester"]), ("halal", ["Kn"], False, False))
         self.assertEqual((other["diet"], other["food_avoid_codes"], other["watch_previous_semester"]),
                          ("all", [], False))
 

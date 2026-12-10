@@ -38,7 +38,8 @@ class RefusedAreaTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         registry.set_candidates(CID, [(7601, self.a), (7602, self.b)])
         self.addCleanup(lambda: (registry._candidates.pop(CID, None), registry._failed_at.clear(),
-                                 registry._closed_until.clear()))
+                                 registry._closed_until.clear(), registry._closed_since.clear(),
+                                 registry._save_closed()))
 
     def scan(self, fetch, area="files"):
         return asyncio.run(registry.scan_with_failover(CID, self.a, fetch, area=area))
@@ -104,6 +105,29 @@ class RefusedAreaTests(unittest.TestCase):
         self.assertEqual(registry._closed_until, {})
         self.assertNotIn(7601, registry._failed_at)
         self.assertIn(7602, registry._failed_at)
+
+    def test_only_the_first_refusal_is_a_warning_and_a_restart_remembers_it(self):
+        async def refused(sess):
+            raise StudipApiError("files: HTTP 403", status=403)
+
+        with self.assertLogs(level="INFO") as logs, self.assertRaises(StudipApiError):
+            self.scan(refused)
+        self.assertTrue(any(r.levelname == "WARNING" and "refused to every member" in r.getMessage()
+                            for r in logs.records))
+        # a restart: memory is empty, the saved state is read back
+        registry._closed_until.clear()
+        registry._closed_since.clear()
+        with mock.patch.object(registry, "_closed_loaded", False):
+            with self.assertRaises(registry.AreaClosed):
+                self.scan(refused)  # still closed, nobody asked
+            registry._closed_until[(CID, "files")] = 0.0  # the wait is over
+            with self.assertLogs(level="INFO") as logs, self.assertRaises(StudipApiError):
+                self.scan(refused)
+        closing = [r for r in logs.records if "refused to every member" in r.getMessage()]
+        self.assertEqual([r.levelname for r in closing], ["INFO"])  # known: no second warning
+        registry._closed_until[(CID, "files")] = 0.0
+        self.assertEqual(self.scan(mock.AsyncMock(return_value=[]))[0], [])
+        self.assertNotIn((CID, "files"), registry._closed_since)  # open again: a new refusal warns again
 
 
 class RefusedDatesTests(unittest.TestCase):

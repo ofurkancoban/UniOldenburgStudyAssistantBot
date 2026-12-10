@@ -743,7 +743,14 @@ class StumsHandoffTests(unittest.TestCase):
         s.sso_handoff = mock.AsyncMock(side_effect=RuntimeError("Interactive login required (no stored username)"))
         with self.assertRaisesRegex(self.er.StumsLoginUnavailable, "/login"):
             asyncio.run(self.er._establish_stums_session(s))
-        self.assertGreater(s.stums.blocked_until, __import__("time").time())
+        now = __import__("time").time()
+        # the university asked for the password: only a new sign-in helps, so retries wait hours
+        self.assertGreater(s.stums.blocked_until, now + __import__("stums_client").STUMS_SIGNIN_RETRY_SECONDS - 60)
+        self.assertGreater(s.stums.needs_signin, 0)
+        self.assertGreater(s.stums.failing_since, 0)
+        # once StuMS works again it is all forgotten
+        __import__("stums_client")._mark_stums_verified(s, "https://stums.uni-oldenburg.de/x")
+        self.assertEqual((s.stums.needs_signin, s.stums.failing_since, s.stums.blocked_until), (0.0, 0.0, 0.0))
 
     def test_stuck_at_university_login_asks_for_sign_in_and_pauses(self):
         s = self.session([])
@@ -803,8 +810,9 @@ class StumsHandoffTests(unittest.TestCase):
         import studip_session
         sess = studip_session.StudIPSession("u", "p", "JBSWY3DPEHPK3PXP", cookie_file="/nonexistent")
         sess.stums.blocked_until = __import__("time").time() + 600
+        sess.stums.needs_signin = sess.stums.failing_since = 5.0
         sess.reset_login_backoff()
-        self.assertEqual(sess.stums.blocked_until, 0.0)
+        self.assertEqual((sess.stums.blocked_until, sess.stums.needs_signin, sess.stums.failing_since), (0.0, 0.0, 0.0))
 
     def test_forget_forces_a_new_check(self):
         s = self.session(["ok", "ok"])

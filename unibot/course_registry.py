@@ -62,10 +62,56 @@ _rotation: dict[str, int] = {}
 # uid -> time of the last failed scan with that user's session
 _failed_at: dict[int, float] = {}
 _closed_until: dict[tuple[str, str], float] = {}  # (course, area) -> when to try again
+# (course, area) -> when every member was first refused it; an area stays here
+# while it keeps being refused, so only that first refusal is a warning
+_closed_since: dict[tuple[str, str], float] = {}
+CLOSED_AREAS_DOC = "closed_course_areas.json"  # both of the above, so a restart does not ask again at once
+_closed_loaded = False
 # counters of the last sync, for the digest
 last_stats: dict = {}
 # scans handed over to another member since the last digest
 failover_count = 0
+
+
+def _load_closed() -> None:
+    """Read the closed areas once per process (they survive restarts)."""
+    global _closed_loaded
+    if _closed_loaded:
+        return
+    _closed_loaded = True
+    try:
+        data = db.load(CLOSED_AREAS_DOC) or {}
+    except Exception:
+        logging.debug("Closed course areas unreadable; starting without them", exc_info=True)
+        return
+    for key, value in (data.items() if isinstance(data, dict) else ()):
+        cid, _sep, area = str(key).partition("|")
+        if not (cid and area and isinstance(value, dict)):
+            continue
+        try:
+            until, since = float(value.get("until") or 0.0), float(value.get("since") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        _closed_until.setdefault((cid, area), until)
+        _closed_since.setdefault((cid, area), since)
+
+
+def _save_closed() -> None:
+    try:
+        db.save(CLOSED_AREAS_DOC, {f"{cid}|{area}": {"until": _closed_until.get((cid, area), 0.0), "since": since}
+                                   for (cid, area), since in _closed_since.items()})
+    except Exception:
+        logging.debug("Could not save the closed course areas", exc_info=True)
+
+
+def _reopen(keys) -> None:
+    """Forget closed areas: one was read again, or a new member may be allowed it."""
+    keys = [key for key in keys if key in _closed_until or key in _closed_since]
+    for key in keys:
+        _closed_until.pop(key, None)
+        _closed_since.pop(key, None)
+    if keys:
+        _save_closed()
 
 
 class ScanFailed(Exception):
@@ -128,8 +174,8 @@ def set_candidates(cid: str, candidates: list) -> None:
     known = {uid for uid, _sess in _candidates.get(cid) or []}
     if any(uid not in known for uid, _sess in unique):
         # a new member may be allowed what the others were refused
-        for key in [key for key in _closed_until if key[0] == cid]:
-            _closed_until.pop(key, None)
+        _load_closed()
+        _reopen([key for key in {*_closed_until, *_closed_since} if key[0] == cid])
     _candidates[cid] = unique
 
 
@@ -195,9 +241,11 @@ async def scan_with_failover(cid: str, primary, fetch: Callable[..., Awaitable],
     A refusal of this one course (HTTP 403/404: no access, or the area is
     switched off) says nothing about the session, so it does not count against
     the scanner. With `area` given ("files", "forum", ...), an area every
-    member was refused is not asked again for CLOSED_AREA_RETRY (AreaClosed)."""
+    member was refused is not asked again for CLOSED_AREA_RETRY (AreaClosed);
+    only the first refusal of a closed run is a warning, later ones are info."""
     global failover_count
     now = time.time()
+    _load_closed()
     if area and _closed_until.get((cid, area), 0.0) > now:
         raise AreaClosed(f"{area} of course {cid} was refused to every member")
     last_error: Optional[BaseException] = None
@@ -228,7 +276,7 @@ async def scan_with_failover(cid: str, primary, fetch: Callable[..., Awaitable],
             continue
         report_success(sess)
         if area:
-            _closed_until.pop((cid, area), None)
+            _reopen([(cid, area)])
         if sess is not primary:
             failover_count += 1
             logging.info("Course %s scanned by member %s after a failover", cid, _uid_of(sess))
@@ -236,9 +284,13 @@ async def scan_with_failover(cid: str, primary, fetch: Callable[..., Awaitable],
     if last_error is None:
         raise ScanFailed(f"no session can scan course {cid}")
     if area and refused_only:
+        first = (cid, area) not in _closed_since
+        _closed_since.setdefault((cid, area), now)
         _closed_until[(cid, area)] = now + CLOSED_AREA_RETRY
-        logging.warning("Course %s: the %s area is refused to every member (%s); trying again in %s hours",
-                        cid, area, last_error, CLOSED_AREA_RETRY // 3600)
+        _save_closed()
+        log = logging.warning if first else logging.info
+        log("Course %s: the %s area is refused to every member (%s); trying again in %s hours",
+            cid, area, last_error, CLOSED_AREA_RETRY // 3600)
     raise last_error
 
 

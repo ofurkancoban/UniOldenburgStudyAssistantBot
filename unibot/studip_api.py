@@ -393,8 +393,8 @@ async def _ensure_watched_courses_map(session) -> None:
     """(Re)builds the shared `courses_map` global - used by all three
     background watchers (announcements, new files, forum posts) to decide
     which courses to check - to include the previous semester's courses
-    too when that's enabled (see get_watch_previous_semester_enabled /
-    /status's toggle). Only rebuilds when the map is empty or the toggle's
+    too when that's enabled (the watch_previous_semester preference,
+    off by default). Only rebuilds when the map is empty or the toggle's
     state has changed since the last build, not on every watcher cycle.
 
     Deliberately resolves "current semester" explicitly (default_semester,

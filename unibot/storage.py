@@ -733,26 +733,6 @@ def clear_default_semester(user_id=None) -> None:
         logging.error("Could not clear default semester: %s", e)
 
 
-def get_scan_previous_semester_enabled() -> bool:
-    """Whether "📚 Enroll Course" should also include the semester right
-    before the one being browsed (a module can still show open enrolment
-    for a prior term's course instance, e.g. a retake slot) - off by
-    default, toggled via a button on the open-courses view itself (see
-    handle_toggle_prev_sem_scan)."""
-    return bool(load_general_cache().get("scan_previous_semester"))
-
-
-def get_watch_previous_semester_enabled() -> bool:
-    """Whether the background watchers (announcements, forum posts, new
-    files) should also monitor the previous semester's courses, not just
-    the current one - off by default, toggled via /status (see
-    handle_toggle_watch_prev_sem). Distinct from
-    get_scan_previous_semester_enabled, which only affects the "➕ Enroll
-    Course" browsing list, not what's being actively watched for new
-    activity."""
-    return bool(load_general_cache().get("watch_previous_semester"))
-
-
 USER_NAMES_CACHE_PATH = "user_names.json"  # legacy: every name in one plain record
 USER_NAME_RECORD = "display_name"     # each student's own name, encrypted
 WATCHER_NAME_RECORD = "studip_name"   # the primary admin's Stud.IP name

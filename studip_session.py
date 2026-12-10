@@ -255,16 +255,22 @@ class StumsState:
     referer       a StuMS page to send as Referer (the JSF app needs one)
     blocked_until background StuMS checks pause until then after a refused
                   login; an interactive sign-in clears it
+    failing_since when automatic sign-in started failing (0: it works)
+    needs_signin  when the university login itself asked for the password:
+                  the SSO session is over (it lasts about 30 days), so no
+                  automatic retry can help until the student signs in again
     """
     verified_at: float = 0.0
     referer: Optional[str] = None
     blocked_until: float = 0.0
-    failing_since: float = 0.0  # in memory only: when automatic sign-in started failing
+    failing_since: float = 0.0
+    needs_signin: float = 0.0
     _lock: Optional[asyncio.Lock] = field(default=None, repr=False)
     _lock_loop: object = field(default=None, repr=False)
 
     def to_dict(self) -> dict:
-        return {"verified_at": self.verified_at, "referer": self.referer, "blocked_until": self.blocked_until}
+        return {"verified_at": self.verified_at, "referer": self.referer, "blocked_until": self.blocked_until,
+                "failing_since": self.failing_since, "needs_signin": self.needs_signin}
 
     @classmethod
     def from_dict(cls, data: dict) -> "StumsState":
@@ -285,7 +291,8 @@ class StumsState:
         if not isinstance(referer, str) or not referer.startswith("https://stums.uni-oldenburg.de/"):
             referer = None
         return cls(verified_at=timestamp("verified_at"), referer=referer,
-                   blocked_until=timestamp("blocked_until"))
+                   blocked_until=timestamp("blocked_until"), failing_since=timestamp("failing_since"),
+                   needs_signin=timestamp("needs_signin"))
 
     def lock(self) -> asyncio.Lock:
         """One StuMS sign-in at a time for this account (bound to the running loop)."""
@@ -354,6 +361,8 @@ class StudIPSession(SsoFlowMixin):
         self.login_failures = 0
         self.login_blocked_until = 0.0
         self.stums.blocked_until = 0.0
+        self.stums.failing_since = 0.0
+        self.stums.needs_signin = 0.0
 
     def invalidate_login_cache(self) -> None:
         self._logged_in_until = 0.0

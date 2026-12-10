@@ -1084,6 +1084,7 @@ async def _complete_proxy_session_authenticated(user_id: Optional[int] = None) -
     try:
         from stums_client import _establish_stums_session
         session.stums.blocked_until = 0.0  # a fresh login lifts the background pause
+        session.stums.needs_signin = session.stums.failing_since = 0.0
         await _establish_stums_session(session)
         await session.save_cookies()
         logging.info("🎓 StuMS session established during login for user %s", user_id)

@@ -538,7 +538,7 @@ async def handle_toggle_watch_prev_sem(update: Update, context: ContextTypes.DEF
     """Handle toggle_watch_prev_sem callback (from /status) - flip whether
     the background watchers (announcements, new files, forum posts) also
     monitor the previous semester's courses, not just the current one
-    (see get_watch_previous_semester_enabled). Forces courses_map to be
+    (the watch_previous_semester preference, off by default). Forces courses_map to be
     rebuilt on the next watcher cycle so the change takes effect without
     needing a bot restart."""
     query = update.callback_query
