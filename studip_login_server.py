@@ -337,6 +337,51 @@ function _botCloseApp(tries) {
 """
 
 
+# The scripts this proxy adds to a page (status bar, the sign-in banner that
+# closes the Mini App) load telegram-web-app.js from here.
+TELEGRAM_SCRIPT_ORIGIN = "https://telegram.org"
+
+
+def _allow_injected_scripts(headers: dict, nonce: str) -> None:
+    """Let the scripts this proxy adds run under the upstream CSP. StuMS allows
+    only its own script files ('self'), so telegram-web-app.js never loaded and
+    the Mini App could not close itself after a sign-in. The Telegram origin is
+    added to script-src (or to a script-src made from default-src), and a nonce
+    for the inline ones unless the policy relies on 'unsafe-inline': a nonce
+    switches that off and would stop the page's own inline scripts."""
+    key = next((k for k in headers if k.lower() == "content-security-policy"), None)
+    if key is None:
+        return
+    policies = []
+    for policy in headers[key].split(","):
+        directives = [part.strip() for part in policy.split(";") if part.strip()]
+        names = [d.split(None, 1)[0].lower() for d in directives]
+        if "script-src" in names:
+            index = names.index("script-src")
+        elif "default-src" in names:
+            sources = directives[names.index("default-src")].split()[1:]
+            directives.append(" ".join(["script-src", *sources]))
+            index = len(directives) - 1
+        else:
+            policies.append("; ".join(directives))
+            continue
+        sources = directives[index].split()[1:]
+        lowered = [src.lower() for src in sources]
+        if "'none'" in lowered:
+            sources = []
+        elif "*" in lowered or "https:" in lowered:
+            policies.append("; ".join(directives))
+            continue
+        added = [TELEGRAM_SCRIPT_ORIGIN]
+        nonce_based = any(src.startswith(("'nonce-", "'sha256-", "'sha384-", "'sha512-")) or src == "'strict-dynamic'"
+                          for src in lowered)
+        if nonce_based or "'unsafe-inline'" not in lowered:
+            added.append(f"'nonce-{nonce}'")
+        directives[index] = " ".join(["script-src", *sources, *added])
+        policies.append("; ".join(directives))
+    headers[key] = ", ".join(policies)
+
+
 # Who may show these pages in a frame: Telegram's web clients (the Mini App
 # runs in their iframe; the mobile apps use a webview, which needs no frame
 # permission). Upstream's own X-Frame-Options/CSP are stripped for that
@@ -948,7 +993,8 @@ class LoginServer:
             if is_stums_auth:
                 studip_sess.stums.verified_at = time.time()
                 studip_sess.stums.referer = f"{STUMS_ORIGIN}{request.path}"
-                studip_sess.stums.blocked_until = 0.0  # interactive sign-in lifts the pause
+                # an interactive sign-in lifts the pause and the "sign in again" state
+                studip_sess.reset_login_backoff()
 
             if is_studip_auth or is_stums_auth:
                 current_auth = self._check_proxy_session(request)
@@ -965,6 +1011,8 @@ class LoginServer:
                     _STATUS_BAR_SNIPPET.replace("__STATUS_TEXT__", "✅ Bot connected")
                     + _CONNECTED_BANNER_SNIPPET
                 )
+                if is_stums_auth:
+                    bar = bar.replace("Signed in to Stud.IP.", "Signed in to StuMS.")
             else:
                 bar = (
                     "<script>try{sessionStorage.removeItem('_bot_close_hint_dismissed');sessionStorage.removeItem('_bot_haptic_done');}catch(e){}</script>"
@@ -972,6 +1020,9 @@ class LoginServer:
                 )
 
             bar = bar.replace("/_bot/entry?relogin=1", relink_href)
+            script_nonce = secrets.token_urlsafe(16)
+            bar = bar.replace("<script", f'<script nonce="{script_nonce}"')
+            _allow_injected_scripts(resp_headers, script_nonce)
             if "</body>" in text:
                 text = text.replace("</body>", f"{bar}</body>", 1)
             else:

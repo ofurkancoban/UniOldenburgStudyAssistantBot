@@ -352,6 +352,28 @@ class ReauditRegressions(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(studip_login_server.web.HTTPBadGateway):
             await studip_login_server._read_proxy_html(response)
 
+    def test_injected_scripts_may_run_under_the_upstream_csp(self):
+        allow = studip_login_server._allow_injected_scripts
+        # StuMS: inline allowed, script files only from itself; telegram-web-app.js
+        # must load so the Mini App can close after the sign-in, and no nonce may be
+        # added (it would switch 'unsafe-inline' off for StuMS' own scripts)
+        headers = {'Content-Security-Policy': "default-src *; script-src 'self' 'unsafe-inline'; object-src 'self'"}
+        allow(headers, 'N')
+        self.assertIn("script-src 'self' 'unsafe-inline' https://telegram.org;", headers['Content-Security-Policy'])
+        self.assertNotIn("'nonce-N'", headers['Content-Security-Policy'])
+        # a nonce based page: our inline scripts get their own nonce
+        headers = {'Content-Security-Policy': "default-src 'self'; script-src 'self' 'nonce-abc'"}
+        allow(headers, 'N')
+        self.assertIn("'nonce-abc' https://telegram.org 'nonce-N'", headers['Content-Security-Policy'])
+        # only default-src: a script-src built from it
+        headers = {'Content-Security-Policy': "default-src 'self'"}
+        allow(headers, 'N')
+        self.assertIn("script-src 'self' https://telegram.org 'nonce-N'", headers['Content-Security-Policy'])
+        # no policy: nothing to change
+        headers = {}
+        allow(headers, 'N')
+        self.assertEqual(headers, {})
+
     def test_inline_html_download_is_forced_to_non_executable_attachment(self):
         headers = studip_login_server._proxy_download_headers({
             'Content-Type': 'text/html',
