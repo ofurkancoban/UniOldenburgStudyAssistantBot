@@ -41,6 +41,7 @@ from unibot.config import (
     CLOUDFLARE_TUNNEL,
     CLOUDFLARE_TUNNEL_TOKEN,
     LOGIN_PUBLIC_URL,
+    OPERATOR_CONTACT,
     PRIMARY_ADMIN_ID,
     TELEGRAM_TOKEN,
 )
@@ -429,6 +430,15 @@ async def _authorization_gate(update: Update, context: ContextTypes.DEFAULT_TYPE
                 )
                 raise ApplicationHandlerStop
 
+        if text.split(maxsplit=1)[:1] == ["/privacy"]:
+            # someone deciding whether to join may read how their data is handled first
+            if _privacy_notice_due(user.id):
+                try:
+                    await update.effective_message.reply_text(privacy_notice_text(), parse_mode="HTML")
+                except TelegramError as ignored_error:
+                    logging.info("Ignored a failed best-effort step: %s: %s", type(ignored_error).__name__, ignored_error)
+            raise ApplicationHandlerStop
+
         # No invite code provided
         gate_text = (
             "🔒 <b>UniOldenburg Student Assistant</b>\n"
@@ -436,6 +446,7 @@ async def _authorization_gate(update: Update, context: ContextTypes.DEFAULT_TYPE
             "This bot works by private invitation only.\n\n"
             "To gain access, please send your <b>personalized invite code</b> "
             "(e.g., <code>UNI-ABC-123</code>) provided by your administrator.\n"
+            "Send /privacy first to read how your data is handled.\n"
             "━━━━━━━━━━━━━━━━━━"
         )
         if _gate_reply_due(user.id):
@@ -660,6 +671,24 @@ def _reset_gate_replies() -> None:
         db.delete(GATE_REPLIES_PATH)
     except Exception:
         logging.debug("No gate reply record to reset", exc_info=True)
+
+
+PRIVACY_NOTICE_INTERVAL = 600
+_privacy_notice_sent: dict[int, float] = {}
+
+
+def _privacy_notice_due(user_id: int) -> bool:
+    """Whether an account without access gets the privacy notice for /privacy
+    now: its own count, so the invite-only reply that points to /privacy does
+    not use it up, and at most every PRIVACY_NOTICE_INTERVAL against floods."""
+    now = time.time()
+    if len(_privacy_notice_sent) > 1000:
+        for uid in [u for u, t in _privacy_notice_sent.items() if now - t >= PRIVACY_NOTICE_INTERVAL]:
+            _privacy_notice_sent.pop(uid, None)
+    if now - _privacy_notice_sent.get(user_id, 0.0) < PRIVACY_NOTICE_INTERVAL:
+        return False
+    _privacy_notice_sent[user_id] = now
+    return True
 
 
 def _gate_reply_due(user_id: int) -> bool:
@@ -1113,6 +1142,80 @@ async def _clear_menu_button(app) -> None:
             logging.warning("⚠️ Could not reset menu button for %s: %s", uid, exc)
 
 
+# ── who runs this bot ─────────────────────────────────────────────────────────
+OPERATOR_FALLBACK = "the bot's administrator"
+
+
+def operator_contact() -> str:
+    """How students reach whoever runs this bot: OPERATOR_CONTACT, else the
+    primary administrator's Telegram @username (looked up at startup)."""
+    return OPERATOR_CONTACT or state.operator_contact or OPERATOR_FALLBACK
+
+
+async def _learn_operator_contact(bot) -> None:
+    if OPERATOR_CONTACT or PRIMARY_ADMIN_ID is None:
+        return
+    try:
+        chat = await bot.get_chat(PRIMARY_ADMIN_ID)
+    except TelegramError as exc:
+        logging.info("Could not look up the administrator's username for the notices: %s", exc)
+        return
+    if getattr(chat, "username", None):
+        state.operator_contact = f"@{chat.username}"
+
+
+def login_notice() -> str:
+    """Shown with every login button: what passes through this bot's server."""
+    return (
+        "⚠️ <b>Before you sign in</b>\n"
+        "This bot is an independent project, not run by or connected to the University of Oldenburg. "
+        "Its login page is the university's own, opened through this bot's server, so your username "
+        "and password pass through that server on their way to the university. They are not stored or "
+        "logged; the bot keeps only the signed-in session, encrypted, to check your courses, grades and "
+        "exams for you.\n"
+        f"Sign in only if you trust whoever runs it ({html.escape(operator_contact(), quote=False)}). "
+        "/logout ends the session at any time; /privacy shows what is kept and deletes it.\n\n"
+    )
+
+
+def privacy_notice_text() -> str:
+    """Who runs the bot, what it keeps and why, who else sees it, for how long,
+    and the student's rights. Keep PRIVACY.md in the repository in step."""
+    contact = html.escape(operator_contact(), quote=False)
+    return (
+        "📜 <b>Privacy notice</b>\n\n"
+        "<b>Who</b>\n"
+        "This bot is an independent student project, not run by or connected to the University of "
+        f"Oldenburg or the Studierendenwerk. It is run by {contact}, who also answers every question "
+        "about your data.\n\n"
+        "<b>What is kept, and why</b>\n"
+        "• Your Telegram ID, name and username: to know who you are and to write to you.\n"
+        "• Your university session, encrypted (never your password): to read your courses, files, "
+        "announcements, dates, grades, exam registrations and fee status for you.\n"
+        "• What you add yourself: tasks, reminders, settings, weather place, home address, meal and "
+        "outfit preferences. Personal records are encrypted with a key of your own.\n"
+        "• Course content (files, announcements, forum posts) reaches other students only if they "
+        "follow the same course.\n\n"
+        "<b>Who else handles it</b>\n"
+        "• Telegram carries every message.\n"
+        "• Requests to the university can go through a Cloudflare relay, and the login page through "
+        "a Cloudflare tunnel.\n"
+        "• AI features, only while you allow them on the Privacy screen: GWDG (academic cloud) and "
+        "OpenRouter; voice messages go to GWDG Whisper or Google speech recognition.\n"
+        "• Open-Meteo gets your weather place; OpenStreetMap sees a home address once to find it, "
+        "and VBN gets it rounded to about 100 m.\n\n"
+        "<b>How long</b>\n"
+        "• Until you delete it: 🗑️ Delete my data removes everything at once and signs you out.\n"
+        "• Nightly database backups (one encrypted copy off the server) are kept for 7 days, so "
+        "deleted data is gone from them a week later.\n"
+        "• Technical logs, which can contain your Telegram ID, are overwritten as they fill up.\n\n"
+        "<b>Your rights</b>\n"
+        "📦 Download my data gives you everything stored about you, 🗑️ Delete my data erases it, "
+        "and /stop pauses the bot. Under the GDPR you may also ask for access, correction, "
+        f"restriction or deletion at any time, by writing to {contact}."
+    )
+
+
 async def _on_tunnel_url(url: str) -> None:
     """Log when cloudflared hands us a tunnel URL."""
     logging.info("🌐 Tunnel URL ready: %s", url)
@@ -1122,6 +1225,7 @@ async def _start_login_infra(app) -> None:
     """Start the login page and, optionally, the Cloudflare tunnel."""
 
     state._menu_app = app
+    await _learn_operator_contact(app.bot)
     if state.global_session and state.global_session.session:
         for c in state.global_session.session.cookie_jar:
             if c.key == "Studip_Session":
@@ -1178,9 +1282,11 @@ async def _send_login_prompt(reply_target, user_id: int) -> None:
                 [InlineKeyboardButton("🔐 Open Stud.IP (Mini App)", web_app=WebAppInfo(url=server.app_url()))],
             ])
             await reply_target.reply_text(
-                "Tap the button below to sign in once with your university account.\n"
+                login_notice()
+                + "Tap the button below to sign in once with your university account.\n"
                 "The same sign-in connects Stud.IP and StuMS (exams, grades), and both "
                 "sessions are kept alive automatically.",
+                parse_mode="HTML",
                 reply_markup=keyboard,
                 disable_web_page_preview=True,
             )
@@ -1193,8 +1299,10 @@ async def _send_login_prompt(reply_target, user_id: int) -> None:
                     or lifecycle_state(user_id) == INACTIVE):
                 return
             await reply_target.reply_text(
-                "Tap the button to open the login page (valid for 10 minutes).\n"
-                f"Same Wi-Fi required - the page is served at {server.base_url()}.",
+                login_notice()
+                + "Tap the button to open the login page (valid for 10 minutes).\n"
+                f"Same Wi-Fi required - the page is served at {html.escape(server.base_url())}.",
+                parse_mode="HTML",
                 reply_markup=keyboard,
                 disable_web_page_preview=True,
             )

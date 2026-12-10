@@ -1,6 +1,7 @@
 """The student's Privacy screen: their personal check times, a rate-limited
-"check now", whether the assistant may use their grades, and deleting
-everything personal the bot keeps about them."""
+"check now", whether the assistant may use their grades, the privacy
+notice, and downloading or deleting everything personal the bot keeps
+about them."""
 
 import asyncio
 import io
@@ -22,6 +23,7 @@ from unibot import course_registry, db, stagger, state
 from unibot.auth import (
     _perform_logout,
     acting_as,
+    privacy_notice_text,
     forget_user_invite_failures,
     forget_user_runtime_state as forget_auth_runtime_state,
     has_stored_login,
@@ -125,10 +127,23 @@ def privacy_view(user_id: int, now: Optional[datetime] = None, note: str = "") -
                               else "🤖 Let the assistant use my timetable", callback_data="privacy|ai_personal")],
         [InlineKeyboardButton("🤖 Don't let the assistant use my grades" if ai_on
                               else "🤖 Let the assistant use my grades", callback_data="privacy|ai")],
+        [InlineKeyboardButton("📜 Privacy notice", callback_data="privacy|notice")],
         [InlineKeyboardButton("📦 Download my data", callback_data="privacy|export")],
         [InlineKeyboardButton("🗑️ Delete my data", callback_data="privacy|delete")],
     ]
     return text, InlineKeyboardMarkup(rows)
+
+
+async def privacy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/privacy - the Privacy screen: check times, AI permissions, the privacy
+    notice, download and delete."""
+    user, message = update.effective_user, update.message
+    if user is None or message is None:
+        return
+    if not is_user_allowed(user.id):
+        return  # the authorization gate already answered with the notice itself
+    text, markup = privacy_view(user.id)
+    await message.reply_text(text, parse_mode="HTML", reply_markup=markup)
 
 
 EXPORT_INTERVAL_SECONDS = 3600
@@ -344,7 +359,8 @@ async def stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_privacy(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """privacy, privacy|check, privacy|ai, privacy|ai_personal, privacy|delete, privacy|delete_yes."""
+    """privacy, privacy|check, privacy|ai, privacy|ai_personal, privacy|notice, privacy|export,
+    privacy|delete, privacy|delete_yes."""
     query = update.callback_query
     user_id = query.from_user.id
     if not is_user_allowed(user_id):
@@ -352,6 +368,12 @@ async def handle_privacy(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     parts = (query.data or "").split("|")
     action = parts[1] if len(parts) > 1 else ""
+    if action == "notice":
+        await query.answer()
+        await query.edit_message_text(
+            privacy_notice_text(), parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Privacy", callback_data="privacy")]]))
+        return
     if action == "delete":
         await query.answer()
         text, markup = delete_confirm_view()

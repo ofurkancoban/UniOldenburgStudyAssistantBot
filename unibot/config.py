@@ -79,6 +79,9 @@ if not ADMIN_USER_IDS and ALLOWED_USER_IDS:
 # The account the single-user era files (studip_cookies.json, ...) belong to:
 # the first admin listed in the environment, which keeps its order.
 PRIMARY_ADMIN_ID = _first_user_id(ADMIN_USER_IDS_ENV, ALLOWED_USER_IDS_ENV)
+# How students reach whoever runs the bot (login notice, privacy notice); empty =
+# the primary administrator's Telegram @username, looked up at startup
+OPERATOR_CONTACT = os.getenv("OPERATOR_CONTACT", "").strip()
 
 
 # ── logging setup ──────────────────────────────────────────────────────────────

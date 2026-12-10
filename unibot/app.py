@@ -95,7 +95,7 @@ from unibot.documents import handle_file_audio_summary
 from unibot.weather import handle_set_weather_location
 from unibot.food_alarm import handle_food_alarm
 from unibot.course_registry import handle_course_alerts
-from unibot.privacy import handle_privacy, stop_command
+from unibot.privacy import handle_privacy, privacy_command, stop_command
 from unibot.settings_menu import handle_settings, settings_command
 from unibot import onboarding
 from unibot.study_week import handle_calendar_sync, handle_study_buddy, register_calendar_feed
@@ -271,6 +271,7 @@ def register_handlers(app) -> None:
     app.add_handler(CommandHandler("status", status_command))
     app.add_handler(CommandHandler("settings", settings_command))
     app.add_handler(CommandHandler("stop", stop_command))
+    app.add_handler(CommandHandler("privacy", privacy_command))
     app.add_handler(CommandHandler("healthcheck", healthcheck_command))
     app.add_handler(CommandHandler("menu", menu_command))
     app.add_handler(CommandHandler("timetable", timetable_command))

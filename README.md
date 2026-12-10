@@ -229,6 +229,7 @@ TELEGRAM_TOKEN=your_bot_token
 ALLOWED_USER_IDS=123456,789012  # Administrators from the environment (comma separated); students join with an invite code
 USE_STUDIP_OAUTH=false          # true: JSON:API calls also carry an OAuth2 bearer token
 # SESSION_ENCRYPTION_KEY=...    # Optional: else a random key is created in .vault_key
+# OPERATOR_CONTACT=@you         # Optional: shown in the login warning and /privacy; default is the first admin's @username
 
 # --- /login Mini App (see DEPLOY_LOGIN.md) ---
 # CLOUDFLARE_TUNNEL=quick       # or LOGIN_PUBLIC_URL=https://bot.example.com
@@ -364,8 +365,14 @@ The tests never touch the network, Telegram or the real database (`BOT_DB_FILE` 
 
 ---
 
+## 🔒 Privacy
+What the bot keeps, who else handles it and for how long is in [PRIVACY.md](PRIVACY.md); students read the same notice with /privacy, even before they join. Every login button comes with a warning that the university's sign-in page is opened through the bot's server.
+
 ## ⚠️ Disclaimer
 This tool is **unofficial** and not affiliated with the University of Oldenburg. Please use responsibly and adhere to the university's IT usage policies.
+
+## 📄 License
+[MIT](LICENSE)
 
 ---
 **Efficiency meets Automation.** 🎓✨
