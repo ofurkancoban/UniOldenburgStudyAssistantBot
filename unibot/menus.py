@@ -83,7 +83,14 @@ from unibot.studip_api import (
     read_response_limited,
     studip_api_get,
 )
-from unibot.weather import geocode_location, save_weather_location
+from unibot.weather import (
+    build_weather_text_line,
+    geocode_location,
+    get_weather_snapshot,
+    load_weather_location,
+    save_weather_location,
+)
+from unibot import commute
 from unibot.mensa import (
     _food_preferences_management_view,
     add_food_words,
@@ -112,11 +119,25 @@ user_courses: dict[int, str] = {}  # user_id -> cid
 START_MENU_DEDUP_SECONDS = 30
 
 
-def _status_group_view(group: str, user_id: Optional[int] = None) -> tuple:
+def _status_group_view(group: str, user_id: Optional[int] = None, weather: Optional[dict] = None) -> tuple:
     """One /status submenu. The buttons reuse the existing callbacks, except
     the on/off toggles, which go through status_group_toggle so the
-    submenu redraws in place instead of being replaced by a confirmation."""
-    if group == "profile":
+    submenu redraws in place instead of being replaced by a confirmation.
+    `weather` is today's snapshot for the weather group (None: not shown)."""
+    if group == "weather":
+        location = load_weather_location(user_id) if user_id is not None else None
+        place = f"{location['name']}, {location['country']}" if location else "Uni Oldenburg (default)"
+        title = f"🌤️ <b>Weather &amp; Location</b>\n\n📍 Weather location: <b>{_h(place)}</b>"
+        title += f"\n\n{build_weather_text_line(weather)}" if weather else "\n\n<i>Today's forecast is not available right now.</i>"
+        rows = [[InlineKeyboardButton("📍 Set Location", callback_data="set_weather_location")]]
+        if commute.available() and user_id is not None:
+            home = commute.home_place(user_id)
+            title += (f"\n🏠 Home: <b>{_h(home['label'])}</b>" if home
+                      else "\n🏠 Home: <i>not set (needed for the leave-home alert)</i>")
+            rows.append([InlineKeyboardButton("🏠 Change home address or stop" if home else "🏠 Set home address or stop",
+                                              callback_data="settings|home")])
+        rows.append([InlineKeyboardButton("👔 Wardrobe & Weather", callback_data="outfit_menu")])
+    elif group == "profile":
         signed_in = user_id is not None and has_stored_login(get_user_session(user_id))
         studip_name = get_user_name(user_id) if signed_in else None  # no name once signed out
         if studip_name:
@@ -196,7 +217,13 @@ async def handle_status_group(update: Update, context: ContextTypes.DEFAULT_TYPE
         text, keyboard = _status_group_view(group, uid)
         await query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
         return
-    text, keyboard = _status_group_view(group, uid)
+    weather = None
+    if group == "weather":
+        try:
+            weather = await asyncio.wait_for(get_weather_snapshot(user_id=uid), 10)
+        except Exception:
+            logging.debug("Weather lookup for the status menu failed", exc_info=True)
+    text, keyboard = _status_group_view(group, uid, weather)
     await query.message.reply_text(text, parse_mode="HTML", reply_markup=keyboard)
 
 
