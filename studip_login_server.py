@@ -31,7 +31,7 @@ import re
 import secrets
 import socket
 import time
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import parse_qsl, urlsplit
 
 from aiohttp import web
@@ -337,6 +337,8 @@ function _botCloseApp(tries) {
 """
 
 
+RELINK_SECONDS = 30 * 60  # a relink not completed by then is dropped; the saved session never changed
+
 # The scripts this proxy adds to a page (status bar, the sign-in banner that
 # closes the Mini App) load telegram-web-app.js from here.
 TELEGRAM_SCRIPT_ORIGIN = "https://telegram.org"
@@ -443,6 +445,10 @@ class LoginServer:
         # (method, path, handler) the bot adds before start(), e.g. the
         # calendar feed; they go in front of the catch-all Stud.IP proxy
         self.extra_routes: list[tuple[str, str, Callable]] = []
+        # user_id -> (session of a relink in progress, when it started): a
+        # sign-in from scratch runs on a session of its own and the saved one
+        # adopts it only once it is complete, so an abandoned relink costs nothing
+        self._relinks: dict[Optional[int], tuple[Any, float]] = {}
 
     def add_route(self, method: str, path: str, handler: Callable) -> None:
         """Serve an extra route (registered at start(), before the proxy)."""
@@ -470,6 +476,46 @@ class LoginServer:
                 logger.warning("is_allowed_callback error: %s", exc)
         return bool(self.allowed_user_ids) and user_id in self.allowed_user_ids
 
+    async def _session_for(self, user_id: Optional[int] = None):
+        """The session the proxy works with: a relink's own while one runs,
+        else the student's saved one."""
+        pending = self._relinks.get(user_id)
+        if pending is not None:
+            if time.time() - pending[1] < RELINK_SECONDS:
+                return pending[0]
+            await self._drop_relink(user_id)  # abandoned: the saved session never changed
+        return self._resolve_session(user_id)
+
+    async def _start_relink(self, user_id: Optional[int], saved) -> Any:
+        await self._drop_relink(user_id)
+        # the same kind of session, but empty and not tied to the student, so
+        # nothing of it is stored until the sign-in completes
+        fresh = type(saved)("", "", "", cookie_file=None, user_id=None)
+        await fresh.ensure_session()
+        fresh.last_interactive_activity = time.time()
+        self._relinks[user_id] = (fresh, time.time())
+        return fresh
+
+    async def _drop_relink(self, user_id: Optional[int]) -> None:
+        pending = self._relinks.pop(user_id, None)
+        if pending is not None:
+            try:
+                await pending[0].close()
+            except Exception:
+                logger.debug("Closing an unused relink session failed", exc_info=True)
+
+    def _forget_relinks(self, user_id=None, every: bool = False) -> None:
+        """Synchronous callers (revoke): close the relink sessions in the background."""
+        keys = list(self._relinks) if every else [user_id]
+        for key in keys:
+            pending = self._relinks.pop(key, None)
+            if pending is None:
+                continue
+            try:
+                asyncio.get_running_loop().create_task(pending[0].close())
+            except RuntimeError:  # no running loop (shutdown): nothing left to close with
+                pass
+
     def _resolve_session(self, user_id: Optional[int] = None):
         if not self.session_provider:
             return None
@@ -483,6 +529,7 @@ class LoginServer:
             for task in tasks:
                 task.cancel()
         self._hook_tasks.clear()
+        self._forget_relinks(every=True)
         self._tokens.clear()
         self._proxy_sessions.clear()
         self._revoked_until.clear()
@@ -495,6 +542,7 @@ class LoginServer:
         every cookie of this user issued up to now is refused by its expiry."""
         for task in self._hook_tasks.pop(user_id, set()):
             task.cancel()
+        self._forget_relinks(user_id)
         self._last_auth_notify.pop(user_id, None)
         for token in [t for t, d in self._tokens.items() if d.get("user_id") == user_id]:
             self._tokens.pop(token, None)
@@ -719,14 +767,24 @@ class LoginServer:
             raise web.HTTPFound("/app")
 
         user_id = proxy_sess.get("user_id")
-        # Relink logs the bot out of Stud.IP, so it must not be triggerable by
+        # Relink starts a sign-in from scratch, so it must not be triggerable by
         # a cross-site GET (the cookie is SameSite=None for the Mini App
         # iframe): it only counts with this session's CSRF token.
         relogin = request.query.get("relogin") == "1" and hmac.compare_digest(
             request.query.get("csrf", ""), self._csrf_token(proxy_sess.get("sid", ""))
         )
         studip_sess = self._resolve_session(user_id)
-        if studip_sess is not None and self._entry_target(request) == "stums" and not relogin:
+        if studip_sess is not None and relogin:
+            # Relink: sign in from scratch on a session of its own. The saved
+            # one keeps working (and the university session stays open) until
+            # the new sign-in is complete, so stopping halfway loses nothing.
+            await self._start_relink(user_id, studip_sess)
+            if not self._proxy_session_is_current(request, user_id):
+                await self._drop_relink(user_id)
+                raise web.HTTPFound("/app")
+            raise web.HTTPFound("/dispatch.php/login?again=yes&sso=oidc&cancel_login=1")
+        await self._drop_relink(user_id)  # opened again normally: an unfinished relink ends
+        if studip_sess is not None and self._entry_target(request) == "stums":
             studip_sess.last_interactive_activity = time.time()
             await studip_sess.ensure_session()
             if not self._proxy_session_is_current(request, user_id):
@@ -738,10 +796,7 @@ class LoginServer:
             await studip_sess.ensure_session()
             if not self._proxy_session_is_current(request, user_id):
                 raise web.HTTPFound("/app")
-            if relogin:
-                await studip_sess.logout()
-                studip_sess.last_interactive_activity = time.time()
-            elif await studip_sess.is_html_logged_in(use_cache=False):
+            if await studip_sess.is_html_logged_in(use_cache=False):
                 current_auth = self._check_proxy_session(request)
                 if not current_auth or current_auth.get("user_id") != user_id:
                     raise web.HTTPFound("/app")
@@ -865,7 +920,7 @@ class LoginServer:
         user_id = proxy_sess.get("user_id")
         relink_href = f"/_bot/entry?relogin=1&csrf={self._csrf_token(proxy_sess.get('sid', ''))}"
 
-        studip_sess = self._resolve_session(user_id)
+        studip_sess = await self._session_for(user_id)
         if studip_sess is None:
             return web.Response(text="Bot session not initialized", status=503)
         await studip_sess.ensure_session()
@@ -990,6 +1045,17 @@ class LoginServer:
                 and 'name="asdf"' not in text
                 and ("abmelden" in lowered or "logout" in lowered)
             )
+            pending = self._relinks.get(user_id)
+            if (is_studip_auth or is_stums_auth) and pending is not None and pending[0] is studip_sess:
+                # the relink's sign-in is complete: the saved session takes it over
+                saved = self._resolve_session(user_id)
+                if saved is None or not self._proxy_session_is_current(request, user_id):
+                    await self._drop_relink(user_id)
+                    return web.Response(text="Login session expired.", status=401,
+                                        headers={"Cache-Control": "no-store"})
+                await saved.adopt_login(studip_sess)
+                await self._drop_relink(user_id)
+                studip_sess = saved
             if is_stums_auth:
                 studip_sess.stums.verified_at = time.time()
                 studip_sess.stums.referer = f"{STUMS_ORIGIN}{request.path}"
@@ -1065,6 +1131,8 @@ class LoginServer:
         logger.info("Login server on :%s (public base: %s)", self.port, self.base_url())
 
     async def stop(self) -> None:
+        for user_id in list(self._relinks):
+            await self._drop_relink(user_id)
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None

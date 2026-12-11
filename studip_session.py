@@ -650,19 +650,11 @@ class StudIPSession(SsoFlowMixin):
         if isinstance(data, dict):
             self.stums = StumsState.from_dict(data)
 
-    async def save_cookies(self):
-        # Keep-alive and SSO work can finish around logout. Once logout has
-        # marked this session closed, no late save may recreate its deleted
-        # cookies or StuMS state in the credential store.
-        if self.explicitly_logged_out:
-            return
-        self.save_stums_state()
-        if not self.session:
-            return
+    def cookie_entries(self) -> list:
+        """The cookie jar as stored entries (key, value, domain, path, host_only)."""
         jar = self._client.cookie_jar
         host_only = getattr(jar, "_host_only_cookies", None)
         worker_host = (urlsplit(_worker_url()).hostname or "").lower() if _worker_url() else ""
-
         entries = []
         seen = set()
         for cookie in jar:
@@ -680,6 +672,38 @@ class StudIPSession(SsoFlowMixin):
                 "path": cookie["path"] or "/",
                 "host_only": (dom, cookie.key) in host_only if host_only is not None else True,
             })
+        return entries
+
+    async def adopt_login(self, other: "StudIPSession") -> None:
+        """Take over the sign-in another session made (the login page's
+        relink runs on a session of its own, so the saved one keeps working
+        until the new sign-in is complete): its cookies replace this jar, the
+        login backoff and StuMS pause end, and the result is saved."""
+        await self.ensure_session()
+        entries = other.cookie_entries()
+        self._client.cookie_jar.clear()
+        for entry in entries:
+            try:
+                self._restore_cookie(entry["key"], entry["value"], entry["domain"].lstrip("."),
+                                     entry["path"], bool(entry["host_only"]))
+            except (CookieError, ValueError):
+                self.logger.debug("Skipping unrestorable cookie %s", entry["key"])
+        self.stums = StumsState(verified_at=other.stums.verified_at, referer=other.stums.referer)
+        self.explicitly_logged_out = False
+        self.reset_login_backoff()
+        self.invalidate_login_cache()
+        await self.save_cookies()
+
+    async def save_cookies(self):
+        # Keep-alive and SSO work can finish around logout. Once logout has
+        # marked this session closed, no late save may recreate its deleted
+        # cookies or StuMS state in the credential store.
+        if self.explicitly_logged_out:
+            return
+        self.save_stums_state()
+        if not self.session:
+            return
+        entries = self.cookie_entries()
         if getattr(self, "user_id", None):
             # A user's login lives only in the encrypted credentials table; a
             # cookie file from before is removed once the database has it.
