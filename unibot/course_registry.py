@@ -114,6 +114,15 @@ def _reopen(keys) -> None:
         _save_closed()
 
 
+def _retry_now(keys) -> None:
+    """Ask closed areas again at the next scan, keeping when they were first refused."""
+    keys = [key for key in keys if _closed_until.get(key, 0.0) > 0.0]
+    for key in keys:
+        _closed_until[key] = 0.0
+    if keys:
+        _save_closed()
+
+
 class ScanFailed(Exception):
     """A scan result that means the session cannot read the course."""
 
@@ -172,10 +181,13 @@ def set_candidates(cid: str, candidates: list) -> None:
         seen.add(id(sess))
         unique.append((uid, sess))
     known = {uid for uid, _sess in _candidates.get(cid) or []}
-    if any(uid not in known for uid, _sess in unique):
-        # a new member may be allowed what the others were refused
+    if cid in _candidates and any(uid not in known for uid, _sess in unique):
+        # A member joined (or signed in again) and may be allowed what the
+        # others were refused: ask again now. The area stays known as closed,
+        # so a refusal again is not news. A fresh process has no members yet
+        # (cid not in _candidates): that is no new member.
         _load_closed()
-        _reopen([key for key in {*_closed_until, *_closed_since} if key[0] == cid])
+        _retry_now([key for key in _closed_until if key[0] == cid])
     _candidates[cid] = unique
 
 

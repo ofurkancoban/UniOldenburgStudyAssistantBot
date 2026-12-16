@@ -83,7 +83,28 @@ class RefusedAreaTests(unittest.TestCase):
         self.assertIn((CID, "files"), registry._closed_until)
         c = Session(7603)
         registry.set_candidates(CID, [(7601, self.a), (7602, self.b), (7603, c)])
-        self.assertNotIn((CID, "files"), registry._closed_until)
+        # asked again at once, still known as refused since the first time
+        self.assertEqual(registry._closed_until[(CID, "files")], 0.0)
+        self.assertIn((CID, "files"), registry._closed_since)
+
+    def test_a_refusal_after_a_restart_or_a_new_member_is_no_news(self):
+        async def refused(sess):
+            raise StudipApiError("files: HTTP 403", status=403)
+
+        with self.assertLogs(level="INFO") as logs, self.assertRaises(StudipApiError):
+            self.scan(refused)
+        self.assertTrue(any(r.levelname == "WARNING" and "refused to every member" in r.getMessage()
+                            for r in logs.records))
+        until = registry._closed_until[(CID, "files")]
+        # a restart: the members are registered again from nothing
+        registry._candidates.pop(CID)
+        registry.set_candidates(CID, [(7601, self.a), (7602, self.b)])
+        self.assertEqual(registry._closed_until[(CID, "files")], until)
+        # a member signs in again: asked once more, and refused quietly
+        registry.set_candidates(CID, [(7601, self.a), (7602, self.b), (7603, Session(7603))])
+        with self.assertLogs(level="INFO") as logs, self.assertRaises(StudipApiError):
+            self.scan(refused)
+        self.assertFalse([r for r in logs.records if r.levelname == "WARNING"])
 
     def test_other_failures_still_count_and_do_not_close_the_area(self):
         async def broken(sess):

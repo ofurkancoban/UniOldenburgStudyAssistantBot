@@ -88,10 +88,16 @@ class DigestSummaryTests(unittest.TestCase):
         self.assertIn("🌐 The university could not be reached 65 times", text)
         self.assertIn("📅 Calendar reminders failed 2 times.", text)
 
-    def test_failures_that_healed_are_one_line(self):
+    def test_failures_that_healed_are_a_note_not_a_warning(self):
         state.user_sessions[1] = _session()
-        text = self.summary(*["WARNING | ⚠️ [Self-Healing] Silent SSO flow failed: Interactive login required"] * 4)
-        self.assertIn("background university sign-in failed 4 times; every session works again now", text)
+        text = self.summary(
+            *["WARNING | ⚠️ [Self-Healing] Silent SSO flow failed: Interactive login required"] * 4,
+            *["WARNING | Failed to fetch files: [Errno 111] Couldn't connect to proxy 127.0.0.1:40000"] * 2,
+        )
+        self.assertIn("✅ Everything works.", text)
+        self.assertIn("ℹ️ Fixed by itself: the background university sign-in failed 4 times; "
+                      "every session works again now.", text)
+        self.assertNotIn("proxy", text)  # a two-second proxy gap is no news
 
     def test_backup_trouble_shows_up(self):
         with mock.patch.object(diagnostics, "offsite_backup_status", lambda: (False, "the last upload failed")):

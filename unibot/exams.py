@@ -34,6 +34,8 @@ from exam_reminder import (
     save_exam_cache,
     submit_exam_action,
 )
+from stums_client import StumsLoginUnavailable
+from studip_http import university_unreachable
 from studip_utils import berlin_now, html_escape as _h
 
 from unibot import db
@@ -167,8 +169,18 @@ async def send_exam_registration_menu(message, user_id: int):
 
     try:
         open_exams = await get_open_exam_registrations(session, failed_codes=failed_codes)
+    except StumsLoginUnavailable as e:
+        # the student's university sign-in ran out: they are told how to renew it
+        logging.info("exam menu: %s needs a StuMS sign-in first: %s", user_id, e)
+        server = state.login_server
+        markup = (InlineKeyboardMarkup([[InlineKeyboardButton(
+            "🎓 Reconnect StuMS", web_app=WebAppInfo(url=server.app_url("stums")))]]) if server else None)
+        await message.reply_text("🔑 Your university sign-in has expired. Sign in to StuMS again, then open "
+                                 "the exam menu once more.", reply_markup=markup)
+        return
     except Exception as e:
-        logging.error("exam menu: failed to fetch open exams: %s", e)
+        log = logging.warning if university_unreachable(e) else logging.error
+        log("exam menu: failed to fetch open exams: %s", e)
         await message.reply_text("❌ Could not reach the exam registration portal. Please try again later.")
         return
     if failed_codes:
@@ -540,7 +552,15 @@ async def handle_stums_doc_download(update: Update, context: ContextTypes.DEFAUL
         session = personal_session(user_id)
         pdf_bytes, filename = await download_stums_document(session, doc_key)
     except Exception as exc:
-        logging.error("StuMS document download failed for %s: %s", doc_key, exc)
+        # a sign-in that ran out or a passing outage: the student gets the
+        # Reconnect and Retry buttons below
+        if isinstance(exc, StumsLoginUnavailable):
+            log = logging.info
+        elif university_unreachable(exc):
+            log = logging.warning
+        else:
+            log = logging.error
+        log("StuMS document download failed for %s: %s", doc_key, exc)
         await _stop_loading_animation(stop_evt, anim_task)
         if not db.private_context_is_current(user_id) or not is_user_allowed(user_id):
             await _delete_status_message(status_msg)

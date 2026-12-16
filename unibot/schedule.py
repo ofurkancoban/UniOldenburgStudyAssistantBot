@@ -19,6 +19,7 @@ from telegram.error import TelegramError
 
 from exam_reminder import get_open_exam_registrations, get_registered_exam_schedule
 from fast_enroll import resolve_target, save_pending_job
+from studip_http import university_unreachable
 from studip_utils import TZ_BERLIN, berlin_now, format_hours as _format_hours, md_escape as _md
 
 from unibot import state
@@ -392,7 +393,12 @@ async def _check_calendar_reminders(bot, chat_id, silent: bool = False):
             reminders = new_cache
             updated = True
     except Exception as e:
-        log = logging.debug if getattr(e, "quiet", False) else logging.error
+        if getattr(e, "quiet", False):
+            log = logging.debug
+        elif university_unreachable(e):
+            log = logging.warning  # a passing outage: the next cycle tries again
+        else:
+            log = logging.error
         delivery_ok = False
         log("❌ Error in check_calendar_reminders: %s", e)
     finally:

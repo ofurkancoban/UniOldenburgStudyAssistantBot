@@ -76,6 +76,25 @@ def make_uni_connector(limit: int, limit_per_host: int) -> aiohttp.BaseConnector
     return aiohttp.TCPConnector(limit=limit, limit_per_host=limit_per_host, ttl_dns_cache=300)
 
 
+# How a request that never got an answer reads once it is wrapped or logged:
+# the university host, or the proxy in front of it, was briefly away.
+_UNREACHABLE_TEXT = (
+    "Connection refused", "Host unreachable", "Network unreachable", "Couldn't connect to proxy",
+    "Cannot connect to host", "Server disconnected", "Connection reset", "TTL expired",
+    "General SOCKS server failure",
+)
+
+
+def university_unreachable(exc: BaseException) -> bool:
+    """The request got no answer at all (the university or the proxy to it was
+    away). Every job tries again on its next cycle, so this is a passing outage
+    worth a warning, not an error in the bot."""
+    if isinstance(exc, (ConnectionError, TimeoutError, aiohttp.ClientConnectionError)):
+        return True
+    text = str(exc)
+    return any(marker in text for marker in _UNREACHABLE_TEXT)
+
+
 def uni_proxy_reachable() -> Optional[bool]:
     """None without a proxy, else whether its local port accepts a connection."""
     proxy = uni_proxy_url()

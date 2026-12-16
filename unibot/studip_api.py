@@ -20,6 +20,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from bs4 import BeautifulSoup
 
 import studip_oauth
+from studip_http import university_unreachable
 from fast_enroll import current_semester_id, get_semester_options
 from studip_utils import (
     TZ_BERLIN,
@@ -849,7 +850,8 @@ async def _list_files_html(cid, folder_url=None, session=None, user_id=None):
     except Exception as e:
         if getattr(e, "quiet", False):
             raise
-        logging.error("Failed to fetch files: %s", e)
+        log = logging.warning if university_unreachable(e) else logging.error
+        log("Failed to fetch files: %s", e)
         raise
 
     if resp.status != 200:

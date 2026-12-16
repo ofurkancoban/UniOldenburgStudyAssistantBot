@@ -335,7 +335,8 @@ _STUMS_SIGNIN_MARKERS = ("StuMS checks for", "StuMS needs a fresh university sig
                          "Interactive login required", "Max redirect depth reached at https://auth.",
                          "StuMS refused", "StuMS session check failed")
 _CALENDAR_MARKERS = ("check_calendar_reminders", "Calendar reminders failed")
-_UNREACHABLE_MARKERS = ("Connection refused", "Host unreachable", "TimeoutError", "Cannot connect", "timed out")
+_UNREACHABLE_MARKERS = ("Connection refused", "Host unreachable", "TimeoutError", "Cannot connect", "timed out",
+                        "Couldn't connect to proxy", "Network unreachable", "Server disconnected")
 _TELEGRAM_MARKERS = ("Exception happened while polling for updates",)
 TELEGRAM_DROPS_WORTH_A_LINE = 20  # a few dropped polls a day are normal
 # Failed requests while the university (or the proxy to it) is briefly away: every
@@ -387,6 +388,7 @@ def digest_summary(now: datetime, log_paths: Iterable[str]) -> list[str]:
             by_kind[kind][message] += n
 
     items = []
+    healed = []  # past trouble that fixed itself: told, but no reason for a warning
     sessions = {uid: s for uid, s in state.user_sessions.items() if s is not None}
     signin = {uid: what for uid, s in sessions.items() if (what := _needs_signin(s, now_ts))}
     for uid, what in sorted(signin.items(), key=lambda kv: str(kv[0])):
@@ -394,8 +396,8 @@ def digest_summary(now: datetime, log_paths: Iterable[str]) -> list[str]:
         items.append(f"🔑 <code>{html.escape(str(uid))}</code> has to sign in to {what} again ({paused}).")
     stums_failures = sum(by_kind["stums"].values())
     if stums_failures and not any(what == "StuMS" for what in signin.values()):
-        items.append(f"🎓 The background university sign-in failed {stums_failures} times; "
-                     "every session works again now.")
+        healed.append(f"the background university sign-in failed {stums_failures} times; "
+                      "every session works again now")
 
     calendar = sum(by_kind["calendar"].values())
     if calendar:
@@ -434,6 +436,7 @@ def digest_summary(now: datetime, log_paths: Iterable[str]) -> list[str]:
     else:
         lines.append(f"⚠️ {len(items)} thing{'s' if len(items) != 1 else ''} to look at:")
         lines.extend(f"• {item}" for item in items)
+    lines.extend(f"<i>ℹ️ Fixed by itself: {note}.</i>" for note in healed)
     lines.append(f"👥 {len(sessions)} student{'s' if len(sessions) != 1 else ''} signed in"
                  + (f", {len(signin)} of them need{'s' if len(signin) == 1 else ''} to sign in again" if signin else ""))
     return lines
