@@ -720,6 +720,9 @@ def start_whatsapp_microservice():
         logging.error("Failed to start WhatsApp microservice: %s", exc)
 
 
+WA_SELF_RESTART_EXIT_CODE = 75  # server.js SELF_RESTART_EXIT_CODE
+
+
 async def _supervise_whatsapp_microservice(stop_event: asyncio.Event) -> None:
     """Restart the WhatsApp child if it exits or cannot be started.
 
@@ -743,7 +746,11 @@ async def _supervise_whatsapp_microservice(stop_event: asyncio.Event) -> None:
             continue
 
         if process is not None:
-            logging.error("WhatsApp microservice exited with status %s", process.returncode)
+            if process.returncode == WA_SELF_RESTART_EXIT_CODE:
+                # its watchdog ended a long outage with a clean start
+                logging.warning("WhatsApp microservice restarted itself after a long outage")
+            else:
+                logging.error("WhatsApp microservice exited with status %s", process.returncode)
             if loop.time() - process_started_at < 60:
                 retry_delay = min(retry_delay * 2, 60)
             else:
