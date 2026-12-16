@@ -13,6 +13,8 @@ import time
 from datetime import datetime, timedelta
 from typing import Optional
 
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
 from exam_reminder import (
     adopt_legacy_exam_cache,
     exam_cache_user,
@@ -32,7 +34,13 @@ from unibot.config import (
     PRIMARY_ADMIN_ID,
     LOG_FILE,
 )
-from unibot.diagnostics import daily_digest, traffic_snapshot
+from unibot.diagnostics import (
+    DIGEST_DETAILS_CALLBACK,
+    DIGEST_DETAILS_KEY,
+    daily_digest,
+    digest_summary,
+    traffic_snapshot,
+)
 from unibot.ai import ai_usage_digest_line
 from unibot.storage import (
     load_general_cache,
@@ -589,7 +597,12 @@ async def _send_daily_digest(bot, report_date: str):
     if not admin_ids:
         raise RuntimeError("No administrator recipients available for the daily digest")
     pending_admins = admin_ids - sent_ids
-    result = await broadcast(bot, "\n".join(lines), parse_mode="HTML", members=pending_admins)
+    # The admins get the short report; the full digest waits behind its button.
+    update_general_cache({DIGEST_DETAILS_KEY: {"date": report_date, "text": "\n".join(lines)}})
+    summary = digest_summary(datetime.now(), log_paths)
+    details = InlineKeyboardMarkup([[InlineKeyboardButton("📋 Details", callback_data=DIGEST_DETAILS_CALLBACK)]])
+    result = await broadcast(bot, "\n".join(summary), parse_mode="HTML", members=pending_admins,
+                             reply_markup=details)
     sent_ids.update(result["sent"])
     update_general_cache({"daily_digest_delivery": {"date": report_date, "sent": sorted(sent_ids)}})
     if result["failed"]:

@@ -322,3 +322,110 @@ def daily_digest(now: datetime, log_paths: Iterable[str], previous: Optional[dic
     for uid, sess in sorted(sessions.items(), key=lambda kv: str(kv[0])):
         lines.append(_session_line(uid, sess))
     return lines
+
+
+# ── the short daily report ────────────────────────────────────────────────────
+# The digest above holds everything; the admins get only this: what needs them,
+# in plain words, with the digest behind a "Details" button.
+
+DIGEST_DETAILS_KEY = "daily_digest_details"  # general cache: the full digest behind the report's button
+DIGEST_DETAILS_CALLBACK = "admin_digest_details"
+
+_STUMS_SIGNIN_MARKERS = ("StuMS checks for", "StuMS needs a fresh university sign-in", "StuMS sign-in stopped",
+                         "Interactive login required", "Max redirect depth reached at https://auth.",
+                         "StuMS refused", "StuMS session check failed")
+_CALENDAR_MARKERS = ("check_calendar_reminders", "Calendar reminders failed")
+_UNREACHABLE_MARKERS = ("Connection refused", "Host unreachable", "TimeoutError", "Cannot connect", "timed out")
+_TELEGRAM_MARKERS = ("Exception happened while polling for updates",)
+TELEGRAM_DROPS_WORTH_A_LINE = 20  # a few dropped polls a day are normal
+
+
+def _problem_kind(message: str) -> str:
+    if any(marker in message for marker in _STUMS_SIGNIN_MARKERS):
+        return "stums"
+    if any(marker in message for marker in _CALENDAR_MARKERS):
+        return "calendar"
+    if any(marker in message for marker in _TELEGRAM_MARKERS):
+        return "telegram"
+    return "other"
+
+
+def _needs_signin(sess, now_ts: float) -> Optional[str]:
+    """What the student has to sign in to again, or None."""
+    jar = getattr(getattr(sess, "session", None), "cookie_jar", None)
+    hosts = {c["domain"].lstrip(".") for c in jar} if jar is not None else set()
+    if getattr(sess, "explicitly_logged_out", False) or not any(h.startswith("elearning.") for h in hosts):
+        return "Stud.IP"
+    stums = sess.stums
+    if stums.needs_signin or (stums.failing_since and stums.blocked_until > now_ts):
+        return "StuMS"
+    return None
+
+
+def digest_summary(now: datetime, log_paths: Iterable[str]) -> list[str]:
+    """HTML lines of the short daily report: a verdict, then only what needs
+    an admin, each in one plain sentence."""
+    now_ts = time.time()
+    problems = scan_log_problems(log_paths, now - timedelta(hours=24))
+    by_kind: dict[str, Counter] = {"stums": Counter(), "calendar": Counter(), "telegram": Counter(), "other": Counter()}
+    for level in ("ERROR", "WARNING"):
+        for message, n in problems[level].items():
+            kind = _problem_kind(message)
+            if kind == "other" and level == "WARNING":
+                continue  # a warning nobody classified is detail, not news
+            by_kind[kind][message] += n
+
+    items = []
+    sessions = {uid: s for uid, s in state.user_sessions.items() if s is not None}
+    signin = {uid: what for uid, s in sessions.items() if (what := _needs_signin(s, now_ts))}
+    for uid, what in sorted(signin.items(), key=lambda kv: str(kv[0])):
+        paused = "exam and grade checks are paused" if what == "StuMS" else "course alerts are paused"
+        items.append(f"🔑 <code>{html.escape(str(uid))}</code> has to sign in to {what} again ({paused}).")
+    stums_failures = sum(by_kind["stums"].values())
+    if stums_failures and not any(what == "StuMS" for what in signin.values()):
+        items.append(f"🎓 The background university sign-in failed {stums_failures} times; "
+                     "every session works again now.")
+
+    calendar = by_kind["calendar"]
+    # one failure is logged twice (the error and the "continuing" warning): count the errors
+    calendar_total = sum(n for m, n in calendar.items() if "Error in" in m) or sum(calendar.values())
+    if calendar:
+        reasons = []
+        if any(marker in m for m in calendar for marker in _UNREACHABLE_MARKERS):
+            reasons.append("the university was not reachable at times")
+        if any("HTTP 401" in m for m in calendar):
+            reasons.append("Stud.IP refused a session (HTTP 401)")
+        why = f" ({'; '.join(reasons)})" if reasons else ""
+        items.append(f"📅 Calendar reminders failed {calendar_total} times{why}.")
+
+    drops = sum(by_kind["telegram"].values())
+    if drops >= TELEGRAM_DROPS_WORTH_A_LINE:
+        items.append(f"📡 The connection to Telegram dropped {drops} times.")
+
+    other = by_kind["other"]
+    if other:
+        example, _n = other.most_common(1)[0]
+        items.append(f"❌ {sum(other.values())} other errors, most often: <code>{html.escape(example)}</code>")
+
+    backup = backup_line()
+    if "✅" not in backup:
+        items.append(backup)
+    offsite = offsite_backup_status()
+    if offsite is not None and not offsite[0]:
+        items.append(f"☁️ Off-site backup: {html.escape(offsite[1])}.")
+    restarts = restart_line()
+    if "⚠️" in restarts:
+        items.append(restarts)
+    worker = worker_status()
+    if worker["configured"] and worker["daily_limit"] and worker["requests_today"] >= 0.7 * worker["daily_limit"]:
+        items.append(_worker_usage_line(worker))
+
+    lines = [f"🩺 <b>Daily report</b> · {now.strftime('%a %d %b')}"]
+    if not items:
+        lines.append("✅ Everything works.")
+    else:
+        lines.append(f"⚠️ {len(items)} thing{'s' if len(items) != 1 else ''} to look at:")
+        lines.extend(f"• {item}" for item in items)
+    lines.append(f"👥 {len(sessions)} student{'s' if len(sessions) != 1 else ''} signed in"
+                 + (f", {len(signin)} of them need{'s' if len(signin) == 1 else ''} to sign in again" if signin else ""))
+    return lines

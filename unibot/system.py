@@ -41,7 +41,8 @@ from unibot.storage import (
     load_general_cache,
     shared_http,
 )
-from unibot.diagnostics import connection_report
+from unibot.diagnostics import DIGEST_DETAILS_CALLBACK, DIGEST_DETAILS_KEY, connection_report
+from unibot.formatting import truncate_html
 from unibot.auth import (
     _get_login_server,
     _login_public_url,
@@ -923,6 +924,18 @@ async def handle_admin_callbacks(update: Update, context: ContextTypes.DEFAULT_T
 
     data = query.data or ""
     notice = None
+
+    if data == DIGEST_DETAILS_CALLBACK:
+        await query.answer()
+        saved = load_general_cache().get(DIGEST_DETAILS_KEY) or {}
+        text = saved.get("text") if isinstance(saved, dict) else None
+        if not text:
+            await query.message.reply_text("The details of this report are no longer kept.")
+            return
+        if not _admin_authority_is_current(user.id):
+            return
+        await query.message.reply_text(truncate_html(text), parse_mode="HTML")
+        return
 
     # actions on one user redraw that user's detail view afterwards
     action, _, raw_target = data.partition("|")
