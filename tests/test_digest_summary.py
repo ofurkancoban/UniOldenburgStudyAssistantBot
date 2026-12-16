@@ -68,14 +68,25 @@ class DigestSummaryTests(unittest.TestCase):
             *["WARNING | Exception happened while polling for updates. (NetworkError: Bad Gateway)"] * 3,
             "ERROR | something nobody expected 42",
         )
-        self.assertIn("⚠️ 3 things to look at:", text)
+        self.assertIn("⚠️ 2 things to look at:", text)
         self.assertIn("<code>8312553602</code> has to sign in to StuMS again", text)
-        # counted once (not with the warning that repeats it), with the reasons
-        self.assertIn("Calendar reminders failed 3 times (the university was not reachable at times; "
-                      "Stud.IP refused a session (HTTP 401)).", text)
+        # a short outage and a refused session (told per student) are no calendar news
+        self.assertNotIn("Calendar", text)
+        self.assertNotIn("could not be reached", text)
         self.assertIn("1 other errors, most often: <code>something nobody expected #</code>", text)
         self.assertNotIn("Telegram", text)  # a few dropped polls are normal
         self.assertIn("2 students signed in, 1 of them needs to sign in again", text)
+
+    def test_a_long_outage_and_other_calendar_failures_show_up(self):
+        state.user_sessions[1] = _session()
+        text = self.summary(
+            *["ERROR | ❌ Error in check_calendar_reminders: Connection refused by destination host"] * 40,
+            *["ERROR | is_html_logged_in check failed: Host unreachable"] * 25,
+            *["ERROR | ❌ Error in check_calendar_reminders: KeyError: 'start'"] * 2,
+            *["WARNING | Calendar reminders failed for 1; continuing with other users: RuntimeError"] * 67,
+        )
+        self.assertIn("🌐 The university could not be reached 65 times", text)
+        self.assertIn("📅 Calendar reminders failed 2 times.", text)
 
     def test_failures_that_healed_are_one_line(self):
         state.user_sessions[1] = _session()

@@ -338,10 +338,18 @@ _CALENDAR_MARKERS = ("check_calendar_reminders", "Calendar reminders failed")
 _UNREACHABLE_MARKERS = ("Connection refused", "Host unreachable", "TimeoutError", "Cannot connect", "timed out")
 _TELEGRAM_MARKERS = ("Exception happened while polling for updates",)
 TELEGRAM_DROPS_WORTH_A_LINE = 20  # a few dropped polls a day are normal
+# Failed requests while the university (or the proxy to it) is briefly away: every
+# job tries again on its own, so only an outage of about a quarter of an hour
+# (the calendar reminders alone fail about 4 times a minute) is worth a line.
+UNREACHABLE_WORTH_A_LINE = 60
+_CALENDAR_DUPLICATE = "Calendar reminders failed for"  # repeats the error just logged
 
 
 def _problem_kind(message: str) -> str:
-    if any(marker in message for marker in _STUMS_SIGNIN_MARKERS):
+    if any(marker in message for marker in _UNREACHABLE_MARKERS):
+        return "unreachable"
+    # a refused session (HTTP 401) is a sign-in matter, told per student
+    if "HTTP 401" in message or any(marker in message for marker in _STUMS_SIGNIN_MARKERS):
         return "stums"
     if any(marker in message for marker in _CALENDAR_MARKERS):
         return "calendar"
@@ -367,9 +375,12 @@ def digest_summary(now: datetime, log_paths: Iterable[str]) -> list[str]:
     an admin, each in one plain sentence."""
     now_ts = time.time()
     problems = scan_log_problems(log_paths, now - timedelta(hours=24))
-    by_kind: dict[str, Counter] = {"stums": Counter(), "calendar": Counter(), "telegram": Counter(), "other": Counter()}
+    by_kind: dict[str, Counter] = {kind: Counter() for kind in
+                                   ("stums", "calendar", "telegram", "unreachable", "other")}
     for level in ("ERROR", "WARNING"):
         for message, n in problems[level].items():
+            if _CALENDAR_DUPLICATE in message:
+                continue  # the same failure as the error before it
             kind = _problem_kind(message)
             if kind == "other" and level == "WARNING":
                 continue  # a warning nobody classified is detail, not news
@@ -386,17 +397,14 @@ def digest_summary(now: datetime, log_paths: Iterable[str]) -> list[str]:
         items.append(f"🎓 The background university sign-in failed {stums_failures} times; "
                      "every session works again now.")
 
-    calendar = by_kind["calendar"]
-    # one failure is logged twice (the error and the "continuing" warning): count the errors
-    calendar_total = sum(n for m, n in calendar.items() if "Error in" in m) or sum(calendar.values())
+    calendar = sum(by_kind["calendar"].values())
     if calendar:
-        reasons = []
-        if any(marker in m for m in calendar for marker in _UNREACHABLE_MARKERS):
-            reasons.append("the university was not reachable at times")
-        if any("HTTP 401" in m for m in calendar):
-            reasons.append("Stud.IP refused a session (HTTP 401)")
-        why = f" ({'; '.join(reasons)})" if reasons else ""
-        items.append(f"📅 Calendar reminders failed {calendar_total} times{why}.")
+        items.append(f"📅 Calendar reminders failed {calendar} times.")
+
+    unreachable = sum(by_kind["unreachable"].values())
+    if unreachable >= UNREACHABLE_WORTH_A_LINE:
+        items.append(f"🌐 The university could not be reached {unreachable} times (an outage of a quarter "
+                     "of an hour or more; the bot tries again by itself).")
 
     drops = sum(by_kind["telegram"].values())
     if drops >= TELEGRAM_DROPS_WORTH_A_LINE:

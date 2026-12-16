@@ -216,9 +216,49 @@ def _on_login_state(user_id: int, ok: bool) -> None:
     if _renewal_failures[user_id] >= REAUTH_AFTER_FAILURES and lifecycle_state(user_id) == ACTIVE:
         if db.set_lifecycle(user_id, NEEDS_REAUTH, "session expired, silent renewal failed"):
             logging.info("User %s needs to sign in again; background checks paused", user_id)
+            _hand_over_watcher(user_id)
+
+
+def _renewal_allowed(user_id: int) -> bool:
+    """studip_session.RENEWAL_GATE: only an active student's session renews
+    itself; an unregistered one (the unbound watcher) is not tracked."""
+    try:
+        if db.get_user(user_id) is None:
+            return True
+    except Exception:
+        logging.debug("User lookup for the renewal gate failed", exc_info=True)
+        return True
+    return lifecycle_state(user_id) == ACTIVE
+
+
+def _reset_watcher_state() -> None:
+    """The shared state that belonged to the previous watcher session: the
+    next watcher builds its own instead of following it."""
+    state._studip_api_user_id = None
+    state._studip_user_profile = None
+    state._last_notified_studip_cookie = None
+    state.courses_map = {}
+    state._courses_map_built_with_prev = None
+    state._courses_map_refreshed_at = 0.0
+
+
+def _hand_over_watcher(user_id: int) -> None:
+    """The watcher session's owner has to sign in again: the course scans move
+    to another active admin's session (or to the students' own sessions), so
+    they neither stop nor keep retrying a session that cannot renew itself."""
+    current = state.global_session
+    if current is None or current is not state.user_sessions.get(user_id):
+        return
+    replacement = pick_watcher_session(exclude=user_id)
+    if replacement is current:
+        return
+    state.global_session = replacement
+    _reset_watcher_state()
+    logging.info("🔑 The watcher moved off the session of %s, which has to sign in again", user_id)
 
 
 studip_session.LOGIN_STATE_LISTENERS.append(_on_login_state)
+studip_session.RENEWAL_GATE = _renewal_allowed
 
 
 def reauth_prompt_due(user_id: int, now: Optional[float] = None) -> bool:
@@ -1429,14 +1469,9 @@ async def _perform_logout(user_id: Optional[int] = None) -> None:
         if state.global_session is sess:
             # keep the watcher running on another signed-in admin, if any
             state.global_session = pick_watcher_session(exclude=user_id)
-            state._studip_api_user_id = None
-            state._studip_user_profile = None
-            state._last_notified_studip_cookie = None
             # the shared course list was the signed-out admin's own: the next
             # watcher builds its own instead of following theirs
-            state.courses_map = {}
-            state._courses_map_built_with_prev = None
-            state._courses_map_refreshed_at = 0.0
+            _reset_watcher_state()
         if sess is not None and sess is not state.global_session:
             await sess.close()  # its HTTP connections would otherwise leak
         return

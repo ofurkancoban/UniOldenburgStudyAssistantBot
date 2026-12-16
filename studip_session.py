@@ -13,7 +13,7 @@ import struct
 import time
 from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import unquote, urljoin, urlsplit
 
 import aiohttp
@@ -39,6 +39,11 @@ from studip_utils import redact_url, route_proxy_url, unroute_proxy_url
 # (ok=True) or a silent renewal failed (ok=False); the bot uses it for the
 # user lifecycle (active / needs_reauth). Listeners must not raise.
 LOGIN_STATE_LISTENERS: list = []
+# Whether a session may renew its login silently (set by the app: not for a
+# student who has to sign in again, or who stopped the bot). Without the
+# password the renewal cannot succeed, so it would only knock on the
+# university login every few minutes. None allows every session.
+RENEWAL_GATE: Optional[Callable[[int], bool]] = None
 
 
 def _read_json_file(path: str):
@@ -875,6 +880,9 @@ class StudIPSession(SsoFlowMixin):
 
     async def _heal_session_unlocked(self) -> bool:
         if self.explicitly_logged_out or (time.time() - self.last_interactive_activity < 180):
+            return False
+        owner = getattr(self, "user_id", None)
+        if owner and RENEWAL_GATE is not None and not RENEWAL_GATE(owner):
             return False
         # Throttle healing attempts: don't hammer NetIQ SSO if it failed in the last 60 seconds
         now = time.time()
