@@ -153,18 +153,19 @@ def _free_intervals(day_events: list, day: date, day_start: dtime, day_end: dtim
     return [(a, b) for a, b in free if b > a]
 
 
-def _lunch_slot(a: datetime, b: datetime, day: date, carve: bool = False) -> Optional[tuple[datetime, datetime]]:
-    """The lunch break inside the free span [a, b], or None if 45 minutes of
+def _lunch_slot(a: datetime, b: datetime, day: date, carve: bool = False,
+                minutes: int = LUNCH_MINUTES) -> Optional[tuple[datetime, datetime]]:
+    """The lunch break inside the free span [a, b], or None if `minutes` of
     it don't fit into the lunch hours. With `carve` (cutting it out of a study
     window) it avoids leaving a study piece too short to use."""
     lo, hi = max(a, _at(day, LUNCH_EARLIEST)), min(b, _at(day, LUNCH_LATEST_END))
-    if _minutes(lo, hi) < LUNCH_MINUTES:
+    if _minutes(lo, hi) < minutes:
         return None
-    start = min(max(_at(day, LUNCH_PREFERRED_START), lo), hi - timedelta(minutes=LUNCH_MINUTES))
+    start = min(max(_at(day, LUNCH_PREFERRED_START), lo), hi - timedelta(minutes=minutes))
     if carve and 0 < _minutes(a, start) < MIN_STUDY_PIECE_MINUTES:
         start = lo  # no study crumb before the meal
-    # always exactly LUNCH_MINUTES; a too short rest after it is simply not a study window
-    return start, start + timedelta(minutes=LUNCH_MINUTES)
+    # always exactly `minutes`; a too short rest after it is simply not a study window
+    return start, start + timedelta(minutes=minutes)
 
 
 def _campus_near(day_events: list, moment: datetime) -> Optional[str]:
@@ -180,11 +181,13 @@ def _campus_near(day_events: list, moment: datetime) -> Optional[str]:
 
 def plan_day(day_events: list, windows: list[dict], day: date,
              day_start: dtime = dtime(9, 0), day_end: dtime = dtime(19, 0),
-             travel: dict = DEFAULT_TRAVEL, anchor: Optional[str] = None) -> dict[str, Any]:
+             travel: dict = DEFAULT_TRAVEL, anchor: Optional[str] = None,
+             lunch_minutes: Optional[int] = LUNCH_MINUTES) -> dict[str, Any]:
     """Refine one day's study windows: travel time between campuses comes off
-    the start, a 45-minute lunch break is placed between 11:30 and 14:00 (in
-    free time outside the windows when there is any, else cut out of a
-    window), and each window gets its campus.
+    the start, a lunch break of `lunch_minutes` (the student's setting; 0 or
+    None: none) is placed between 11:30 and 14:00 (in free time outside the
+    windows when there is any, else cut out of a window), and each window gets
+    its campus. The caller decides which days are planned at all.
 
     `day_events` are the day's classes (not cancelled, with start_dt/end_dt).
     `anchor` is the student's home campus, used where the classes don't say
@@ -198,7 +201,7 @@ def plan_day(day_events: list, windows: list[dict], day: date,
 
     # Lunch: prefer free time no window uses (a short gap, a free day's break).
     lunch = None
-    if day.weekday() < 5:
+    if lunch_minutes:
         free = _free_intervals(day_events, day, day_start, day_end)
         spans_outside = []
         for a, b in free:
@@ -217,12 +220,13 @@ def plan_day(day_events: list, windows: list[dict], day: date,
                                     and b <= w["start_dt"] for w in refined)]
         slot = None
         for a, b in spans_outside:
-            slot = _lunch_slot(a, b, day)
+            slot = _lunch_slot(a, b, day, minutes=lunch_minutes)
             if slot:
                 break
         target = None
         if slot is None:
-            carved = [(w, _lunch_slot(w["start_dt"], w["end_dt"], day, carve=True)) for w in refined]
+            carved = [(w, _lunch_slot(w["start_dt"], w["end_dt"], day, carve=True, minutes=lunch_minutes))
+                      for w in refined]
             candidates: list[tuple[dict, tuple[datetime, datetime]]] = [(w, s) for w, s in carved if s is not None]
             if candidates:
                 target, slot = min(candidates, key=lambda c: abs(_minutes(_at(day, LUNCH_PREFERRED_START), c[1][0])))

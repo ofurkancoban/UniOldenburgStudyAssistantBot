@@ -24,7 +24,7 @@ from studip_utils import TZ_BERLIN, berlin_now, format_hours as _format_hours, m
 
 from unibot import state
 from unibot import db
-from unibot.preferences import campus_anchor
+from unibot.preferences import campus_anchor, free_time_settings
 from unibot.preferences import morning_send_time
 from unibot.config import PRIMARY_ADMIN_ID
 from unibot.storage import (
@@ -344,11 +344,13 @@ async def _check_calendar_reminders(bot, chat_id, silent: bool = False):
                 or not is_user_allowed(chat_id) or lifecycle_state(chat_id) != ACTIVE):
             return False
 
-        # Free time reminders (30 minutes before, window: 25-35 minutes). They
-        # only say when the student is free, never what to study.
+        # Free time reminders, the student's lead time before a window (30
+        # minutes by default, +-5 for the check cadence; 0: none). They only
+        # say when the student is free, never what to study.
         if not getattr(events, "complete", True):
             return False  # unknown appointments must not become free time
-        for w in find_study_windows_for_day(events, now.date(), user_id=chat_id):
+        lead = free_time_settings(chat_id)["reminder"]
+        for w in (find_study_windows_for_day(events, now.date(), user_id=chat_id) if lead else []):
             if (not db.private_context_is_current(chat_id)
                     or not is_user_allowed(chat_id) or lifecycle_state(chat_id) != ACTIVE):
                 break
@@ -356,7 +358,7 @@ async def _check_calendar_reminders(bot, chat_id, silent: bool = False):
             if not start_dt:
                 continue
             minutes_left = (start_dt - now).total_seconds() / 60
-            if not 25 < minutes_left <= 35:
+            if not lead - 5 < minutes_left <= lead + 5:
                 continue
             free_key = f"study_remind|{w['date_key']}|{int(start_dt.timestamp())}"
             if free_key in reminders:
@@ -1046,7 +1048,7 @@ async def send_daily_calendar(sender, events: list, target_date, week_start):
         for entry in sorted(study_windows + ([lunch] if lunch else []), key=lambda e: e["start_dt"]):
             gap_lines.extend(_plan_entry_lines(entry, menu=menu, remaining=bool(entry.get("is_remaining"))))
         text += "\n" + "\n".join(gap_lines)
-    elif target_date == now.date() and target_date.weekday() < 5:
+    elif target_date == now.date():
         all_today_windows = find_study_windows_for_day(events, target_date, reference_now=None)
         if all_today_windows:
             gap_lines = [
@@ -1095,18 +1097,12 @@ def _week_tasks_for_range(week_start, week_end, user_id: Optional[int] = None) -
     except Exception as e:
         logging.warning("_week_tasks_for_range: tasks fetch failed: %s", e)
         return []
-# Free time hints (daily view, weekly view, morning summary, narration)
+# Free time hints (daily view, weekly view, morning summary, narration). The
+# defaults; each student sets their own day, shortest window, weekends, lunch
+# and busy times (preferences.free_time_settings).
 STUDY_WINDOW_DAY_START = dtime(9, 0)
 STUDY_WINDOW_DAY_END = dtime(19, 0)
-STUDY_WINDOW_BETWEEN_MIN_MINUTES = 60  # a gap squeezed between two classes
-STUDY_WINDOW_EDGE_MIN_MINUTES = 60  # before the first / after the last class
 STUDY_WINDOW_REMAINING_MIN_MINUTES = 30  # today: still worth showing a window already under way
-
-FREE_DAY_SESSIONS = [
-    (dtime(9, 30), dtime(12, 30), "free morning"),
-    (dtime(13, 30), dtime(16, 30), "free afternoon"),
-    (dtime(17, 0), dtime(19, 0), "free evening"),
-]
 
 
 def find_study_windows_for_day(events: list, target_date: date, reference_now: Optional[datetime] = None,
@@ -1124,134 +1120,115 @@ def user_travel(day: date, user_id: Optional[int] = None) -> dict:
     return travel_for(get_travel_mode(uid) if uid is not None else "bus", bool(weather and weather.get("is_wet")))
 
 
+def busy_block_events(blocks: list, target_date: date) -> list[dict]:
+    """The student's own busy times on `target_date`, shaped like classes so the
+    planner never offers them as free time."""
+    out = []
+    for block in blocks:
+        if target_date.weekday() not in block["days"]:
+            continue
+        s_dt = datetime.combine(target_date, block["start"], tzinfo=TZ_BERLIN)
+        e_dt = datetime.combine(target_date, block["end"], tzinfo=TZ_BERLIN)
+        out.append({"date_key": target_date, "start_dt": s_dt, "end_dt": e_dt, "title": block["label"],
+                    "location": "", "course_id": None, "busy_block": True})
+    return out
+
+
+def _window(target_date: date, start: datetime, end: datetime, description: str, after: str, before: str,
+            **extra) -> dict:
+    return {"date_key": target_date, "start_dt": start, "end_dt": end,
+            "duration_minutes": int((end - start).total_seconds() / 60), "description": description,
+            "after": after, "before": before, "is_remaining": False, **extra}
+
+
 def plan_study_day(events: list, target_date: date, reference_now: Optional[datetime] = None,
                    user_id: Optional[int] = None) -> dict:
-    """Find good study windows for a single day:
-      - Divided focus sessions (Mon-Fri) if no classes are scheduled.
-      - Free time before the first class (09:00 to first class start, if >= 60 mins).
-      - Free time between classes (gaps >= 60 mins).
-      - Free time after the last class (last class end to 19:00, if >= 60 mins).
-    Bounds are the STUDY_WINDOW_* constants. study_day.plan_day then takes
-    the travel time between campuses off, places the lunch break and adds
-    the campus to each window.
+    """Find good study windows for a single day, by the student's own rules
+    (preferences.free_time_settings): their planned day (09:00-19:00 by
+    default), the shortest window worth showing (60 min), weekends (off),
+    the lunch break (45 min) and their recurring busy times.
+      - A day with nothing in it: one window over the whole planned day.
+      - Otherwise the free time before the first, between and after the last
+        class or busy time, each at least the shortest window long.
+    study_day.plan_day then takes the travel time between campuses off,
+    places the lunch break and adds the campus to each window.
     Returns {"windows": [...], "lunch": {...} or None}.
     If `reference_now` is provided and target_date == reference_now.date(),
     dynamically excludes expired windows and updates ongoing windows to reflect
     remaining time today.
     """
+    uid = user_id if user_id is not None else current_user_id()
+    rules = free_time_settings(uid)
+    if target_date.weekday() >= 5 and not rules["weekends"]:
+        return {"windows": [], "lunch": None}
+    min_minutes = rules["min_minutes"]
     day_events = [
         ev for ev in events
         if ev.get("date_key") == target_date and not ev.get("is_cancelled")
         and ev.get("start_dt") and ev.get("end_dt")
-    ]
+    ] + busy_block_events(rules["busy_blocks"], target_date)
 
-    day_study_start = datetime.combine(target_date, STUDY_WINDOW_DAY_START, tzinfo=TZ_BERLIN)
-    day_study_end = datetime.combine(target_date, STUDY_WINDOW_DAY_END, tzinfo=TZ_BERLIN)
+    day_study_start = datetime.combine(target_date, rules["day_start"], tzinfo=TZ_BERLIN)
+    day_study_end = datetime.combine(target_date, rules["day_end"], tzinfo=TZ_BERLIN)
 
     windows: list[dict[str, Any]] = []
+    busy_intervals: list[dict[str, Any]] = []
+    for ev in sorted(day_events, key=lambda e: e["start_dt"]):
+        s, e = ev["start_dt"], ev["end_dt"]
+        if e <= day_study_start or s >= day_study_end:
+            continue  # outside the student's planned day
+        title = clean_course_title(ev.get("title", "")) or "class"
+        loc, cid = ev.get("location") or "", ev.get("course_id")
+        if busy_intervals and s <= busy_intervals[-1]["end"]:
+            last = busy_intervals[-1]
+            if e >= last["end"]:
+                last["last_title"], last["last_location"], last["last_cid"] = title, loc, cid
+            last["end"] = max(last["end"], e)
+        else:
+            busy_intervals.append({"start": s, "end": e, "first_title": title, "last_title": title,
+                                   "first_location": loc, "last_location": loc, "first_cid": cid, "last_cid": cid})
 
-    if not day_events:
-        if target_date.weekday() < 5:  # Mon to Fri
-            for start_t, end_t, desc in FREE_DAY_SESSIONS:
-                s_dt = datetime.combine(target_date, start_t, tzinfo=TZ_BERLIN)
-                e_dt = datetime.combine(target_date, end_t, tzinfo=TZ_BERLIN)
-                windows.append({
-                    "date_key": target_date,
-                    "start_dt": s_dt,
-                    "end_dt": e_dt,
-                    "duration_minutes": int((e_dt - s_dt).total_seconds() / 60),
-                    "description": desc,
-                    "after": "morning" if start_t.hour < 12 else "lunch break",
-                    "before": "evening" if end_t.hour >= 18 else "afternoon break",
-                    "is_remaining": False,
-                })
+    if not busy_intervals:
+        if (day_study_end - day_study_start).total_seconds() / 60 >= min_minutes:
+            windows.append(_window(target_date, day_study_start, day_study_end, "free day", "morning", "evening"))
     else:
-        busy_intervals: list[dict[str, Any]] = []
-        for ev in sorted(day_events, key=lambda e: e["start_dt"]):
-            s, e = ev["start_dt"], ev["end_dt"]
-            title = clean_course_title(ev.get("title", "")) or "class"
-            loc, cid = ev.get("location") or "", ev.get("course_id")
-            if not busy_intervals:
-                busy_intervals.append({"start": s, "end": e, "first_title": title, "last_title": title,
-                                       "first_location": loc, "last_location": loc, "first_cid": cid, "last_cid": cid})
-            else:
-                last = busy_intervals[-1]
-                if s <= last["end"]:
-                    if e >= last["end"]:
-                        last["last_title"], last["last_location"], last["last_cid"] = title, loc, cid
-                    last["end"] = max(last["end"], e)
-                else:
-                    busy_intervals.append({"start": s, "end": e, "first_title": title, "last_title": title,
-                                           "first_location": loc, "last_location": loc, "first_cid": cid, "last_cid": cid})
-
-        # 1. Before first class
+        # 1. Before the first class or busy time
         first_busy = busy_intervals[0]
         if first_busy["start"] > day_study_start:
-            mins = (min(first_busy["start"], day_study_end) - day_study_start).total_seconds() / 60
-            if mins >= STUDY_WINDOW_EDGE_MIN_MINUTES:
+            end_at = min(first_busy["start"], day_study_end)
+            if (end_at - day_study_start).total_seconds() / 60 >= min_minutes:
                 first_title = first_busy["first_title"]
-                windows.append({
-                    "date_key": target_date,
-                    "start_dt": day_study_start,
-                    "end_dt": min(first_busy["start"], day_study_end),
-                    "duration_minutes": int(mins),
-                    "description": f"before {first_title}",
-                    "after": "morning",
-                    "before": first_title,
-                    "before_location": first_busy["first_location"],
-                    "before_cid": first_busy["first_cid"],
-                    "is_remaining": False,
-                })
+                windows.append(_window(target_date, day_study_start, end_at, f"before {first_title}",
+                                       "morning", first_title, before_location=first_busy["first_location"],
+                                       before_cid=first_busy["first_cid"]))
 
-        # 2. Gaps between classes
+        # 2. Gaps between them, inside the planned day
         for i in range(len(busy_intervals) - 1):
-            # Class events can start before the study day or end after it.
-            # Keep the suggested gap inside the same 09:00-19:00 bounds as
-            # the before/after-class windows below.
             gap_s = max(busy_intervals[i]["end"], day_study_start)
             gap_e = min(busy_intervals[i + 1]["start"], day_study_end)
-            mins = (gap_e - gap_s).total_seconds() / 60
-            if mins >= STUDY_WINDOW_BETWEEN_MIN_MINUTES:
+            if (gap_e - gap_s).total_seconds() / 60 >= min_minutes:
                 prev_title = busy_intervals[i]["last_title"]
                 next_title = busy_intervals[i + 1]["first_title"]
-                windows.append({
-                    "date_key": target_date,
-                    "start_dt": gap_s,
-                    "end_dt": gap_e,
-                    "duration_minutes": int(mins),
-                    "description": f"between {prev_title} and {next_title}",
-                    "after": prev_title,
-                    "before": next_title,
-                    "after_location": busy_intervals[i]["last_location"],
-                    "before_location": busy_intervals[i + 1]["first_location"],
-                    "after_cid": busy_intervals[i]["last_cid"],
-                    "before_cid": busy_intervals[i + 1]["first_cid"],
-                    "is_remaining": False,
-                })
+                windows.append(_window(target_date, gap_s, gap_e, f"between {prev_title} and {next_title}",
+                                       prev_title, next_title,
+                                       after_location=busy_intervals[i]["last_location"],
+                                       before_location=busy_intervals[i + 1]["first_location"],
+                                       after_cid=busy_intervals[i]["last_cid"],
+                                       before_cid=busy_intervals[i + 1]["first_cid"]))
 
-        # 3. After last class
+        # 3. After the last one
         last_busy = busy_intervals[-1]
         if last_busy["end"] < day_study_end:
             study_after_start = max(last_busy["end"], day_study_start)
-            mins = (day_study_end - study_after_start).total_seconds() / 60
-            if mins >= STUDY_WINDOW_EDGE_MIN_MINUTES:
+            if (day_study_end - study_after_start).total_seconds() / 60 >= min_minutes:
                 last_title = last_busy["last_title"]
-                windows.append({
-                    "date_key": target_date,
-                    "start_dt": study_after_start,
-                    "end_dt": day_study_end,
-                    "duration_minutes": int(mins),
-                    "description": f"after {last_title}",
-                    "after": last_title,
-                    "before": "evening",
-                    "after_location": last_busy["last_location"],
-                    "after_cid": last_busy["last_cid"],
-                    "is_remaining": False,
-                })
+                windows.append(_window(target_date, study_after_start, day_study_end, f"after {last_title}",
+                                       last_title, "evening", after_location=last_busy["last_location"],
+                                       after_cid=last_busy["last_cid"]))
 
-    planned = plan_day(day_events, windows, target_date, STUDY_WINDOW_DAY_START, STUDY_WINDOW_DAY_END,
-                       travel=user_travel(target_date, user_id),
-                       anchor=campus_anchor(user_id if user_id is not None else current_user_id()))
+    planned = plan_day(day_events, windows, target_date, rules["day_start"], rules["day_end"],
+                       travel=user_travel(target_date, uid), anchor=campus_anchor(uid),
+                       lunch_minutes=rules["lunch_minutes"])
     windows, lunch = planned["windows"], planned["lunch"]
 
     if reference_now and reference_now.date() == target_date:
@@ -1263,7 +1240,7 @@ def plan_study_day(events: list, target_date: date, reference_now: Optional[date
                 continue
             if w["start_dt"] < reference_now < w["end_dt"]:
                 rem_mins = int((w["end_dt"] - reference_now).total_seconds() / 60)
-                if rem_mins >= STUDY_WINDOW_REMAINING_MIN_MINUTES:
+                if rem_mins >= min(STUDY_WINDOW_REMAINING_MIN_MINUTES, min_minutes):
                     w_c = dict(w)
                     w_c["start_dt"] = reference_now
                     w_c["duration_minutes"] = rem_mins
@@ -1277,7 +1254,7 @@ def plan_study_day(events: list, target_date: date, reference_now: Optional[date
 
 
 def find_weekly_study_gaps(events: list, week_start: Optional[date] = None) -> list:
-    """All good study windows Mon-Fri of one week. Shared by the weekly view
+    """All good study windows of one week (Mon-Fri, the weekend too when the student plans it). Shared by the weekly view
     and the voice narration so both always describe the same week. Without
     `week_start`, the Monday of the earliest event's week is used."""
     if week_start is None:
@@ -1289,7 +1266,7 @@ def find_weekly_study_gaps(events: list, week_start: Optional[date] = None) -> l
     elif isinstance(week_start, datetime):
         week_start = week_start.date()
     all_windows = []
-    for offset in range(5):  # Mon to Fri
+    for offset in range(7):  # the weekend only when the student plans it
         d = week_start + timedelta(days=offset)
         all_windows.extend(find_study_windows_for_day(events, d))
     return all_windows
@@ -1368,7 +1345,7 @@ async def send_weekly_calendar(sender, events: list, week_start):
         for g in all_study_windows:
             by_day.setdefault(g["date_key"], []).append(g)
 
-        for offset in range(5):
+        for offset in range(7):
             d = week_start + timedelta(days=offset)
             windows_for_day = by_day.get(d, [])
             if not windows_for_day:

@@ -1330,6 +1330,28 @@ async def handle_pending_step(update: Update, context: ContextTypes.DEFAULT_TYPE
         await update.effective_message.reply_text(f"👤 Got it - I'll call you {name}.", reply_markup=get_main_keyboard())
         return True
 
+    if step == "busy_block":
+        from unibot import preferences as prefs
+        from unibot.settings_menu import free_time_view
+        user_id = update.effective_user.id if update.effective_user else None
+        if user_id is None:
+            context.user_data.pop("pending_step", None)
+            return True
+        try:
+            block = prefs.parse_busy_block(text)
+            prefs.add_busy_block(user_id, block)
+        except ValueError as e:
+            await update.effective_message.reply_text(
+                f"🤷 {e}\nTry again like <code>Tue 14:00-18:00 Work</code>, or /cancel to stop.", parse_mode="HTML")
+            return True  # the step stays: the next message is the next try
+        context.user_data.pop("pending_step", None)
+        await update.effective_message.reply_text(
+            f"📌 Saved: {html.escape(prefs.format_busy_block(block))}. It is never offered as free time.",
+            parse_mode="HTML", reply_markup=get_main_keyboard())
+        view_text, view_markup = free_time_view(user_id)
+        await update.effective_message.reply_text(view_text, parse_mode="HTML", reply_markup=view_markup)
+        return True
+
     if step == "home_place":
         from unibot import commute
         user_id = update.effective_user.id if update.effective_user else None

@@ -48,7 +48,7 @@ def _week_start(day: date) -> date:
 
 
 async def plan_entries(user_id: int, week_start: date, session=None) -> list[dict]:
-    """The student's study windows and lunch breaks for Mon-Fri of one week
+    """The student's study windows and lunch breaks for the planned days of one week
     (see schedule.plan_study_day), from their own timetable; [] without a
     stored login."""
     if not is_user_allowed(user_id):
@@ -63,7 +63,7 @@ async def plan_entries(user_id: int, week_start: date, session=None) -> list[dic
         if not db.private_context_is_current(user_id) or not is_user_allowed(user_id):
             return []
         entries: list[dict] = []
-        for offset in range(5):
+        for offset in range(7):  # the weekend only when the student plans it
             plan = plan_study_day(events, week_start + timedelta(days=offset), user_id=user_id)
             entries += plan["windows"] + ([plan["lunch"]] if plan["lunch"] else [])
     return sorted(entries, key=lambda e: e["start_dt"])

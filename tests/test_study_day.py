@@ -82,10 +82,10 @@ class LunchBreakTests(unittest.TestCase):
         self.assertEqual(_spans([plan["lunch"]]), [("12:00", "12:45")])
         self.assertEqual(_spans(plan["windows"]), [("09:00", "10:00"), ("14:00", "16:00"), ("17:00", "19:00")])
 
-    def test_free_day_lunch_goes_into_the_midday_break(self):
+    def test_free_day_is_one_window_split_by_lunch(self):
         plan = schedule.plan_study_day([], WED)
-        self.assertEqual(_spans([plan["lunch"]]), [("12:30", "13:15")])
-        self.assertEqual(_spans(plan["windows"]), [("09:30", "12:30"), ("13:30", "16:30"), ("17:00", "19:00")])
+        self.assertEqual(_spans([plan["lunch"]]), [("12:00", "12:45")])
+        self.assertEqual(_spans(plan["windows"]), [("09:00", "12:00"), ("12:45", "19:00")])
         self.assertIsNone(plan["windows"][0]["campus"])  # no class: campus unknown
 
     def test_no_lunch_when_no_45_minutes_are_free_at_midday(self):

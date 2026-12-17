@@ -63,6 +63,17 @@ FILE_DELIVERY = {
     "upload": "Upload the file itself",
     "link": "Name and Stud.IP link only (saves mobile data)",
 }
+# Free time planning (schedule.plan_study_day): the student's own day and rules
+FREE_STEP_MINUTES = 30
+FREE_START_RANGE = (dtime(5, 0), dtime(12, 0))
+FREE_END_RANGE = (dtime(13, 0), dtime(23, 30))
+FREE_MIN_DAY_MINUTES = 120  # the planned day is at least this long
+FREE_MIN_OPTIONS = (30, 45, 60, 90)  # shortest free window worth showing
+FREE_REMINDER_OPTIONS = (0, 15, 30, 60)  # minutes before a window; 0: no reminder
+LUNCH_OPTIONS = (0, 30, 45, 60)  # lunch break length; 0: none
+BUSY_BLOCKS_MAX = 20
+BUSY_LABEL_MAX = 30
+WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MORNING_EARLIEST = dtime(7, 0)
 MORNING_LATEST = dtime(9, 30)
 MORNING_STEP_MINUTES = 15
@@ -87,6 +98,14 @@ DEFAULTS: dict[str, Any] = {
     "quiet_hours": {"start": "23:00", "end": "08:00"},
     "delivery_mode": "instant",
     "file_delivery": "card",
+    "free_day_start": "09:00",
+    "free_day_end": "19:00",
+    "free_min_minutes": 60,
+    "free_reminder": 30,
+    "free_weekends": False,
+    "lunch_minutes": 45,
+    # [{"days": [0..6], "start": "HH:MM", "end": "HH:MM", "label": str}]: never free time
+    "busy_blocks": [],
 }
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -104,6 +123,36 @@ def _valid_hhmm(value) -> bool:
     return isinstance(value, str) and bool(_HHMM.match(value))
 
 
+def free_time_options(bounds: tuple[dtime, dtime]) -> list[str]:
+    """HH:MM choices in FREE_STEP_MINUTES steps between the bounds."""
+    options, at = [], datetime.combine(datetime(2000, 1, 1), bounds[0])
+    while at.time() <= bounds[1] and at.date() == datetime(2000, 1, 1).date():
+        options.append(at.strftime("%H:%M"))
+        at += timedelta(minutes=FREE_STEP_MINUTES)
+    return options
+
+
+def _option(key: str, value, options) -> int:
+    if isinstance(value, bool) or value not in options:
+        raise ValueError(f"{key} must be one of {list(options)}")
+    return int(value)
+
+
+def _busy_block(value) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError("a busy time is a dict")
+    days = value.get("days")
+    if (not isinstance(days, list) or not days
+            or any(isinstance(d, bool) or not isinstance(d, int) or not 0 <= d <= 6 for d in days)):
+        raise ValueError("busy time days are weekday numbers 0 (Mon) to 6 (Sun)")
+    start, end = value.get("start"), value.get("end")
+    if not (_valid_hhmm(start) and _valid_hhmm(end)) or str(start) >= str(end):
+        raise ValueError("a busy time runs from 'HH:MM' to a later 'HH:MM' on the same day")
+    label = value.get("label")
+    label = label.strip()[:BUSY_LABEL_MAX] if isinstance(label, str) else ""
+    return {"days": sorted(set(days)), "start": start, "end": end, "label": label or "Busy"}
+
+
 def validate(key: str, value) -> Any:
     """The value to store for `key`, or ValueError when it is not allowed."""
     if key not in DEFAULTS:
@@ -117,8 +166,26 @@ def validate(key: str, value) -> Any:
         if not isinstance(value, str) or value not in choices[key]:
             raise ValueError(f"{key} must be one of {sorted(choices[key])}")
         return value
+    if key == "free_day_start":
+        if value not in free_time_options(FREE_START_RANGE):
+            raise ValueError("free_day_start is 05:00 to 12:00 in 30 minute steps")
+        return value
+    if key == "free_day_end":
+        if value not in free_time_options(FREE_END_RANGE):
+            raise ValueError("free_day_end is 13:00 to 23:30 in 30 minute steps")
+        return value
+    if key == "free_min_minutes":
+        return _option(key, value, FREE_MIN_OPTIONS)
+    if key == "free_reminder":
+        return _option(key, value, FREE_REMINDER_OPTIONS)
+    if key == "lunch_minutes":
+        return _option(key, value, LUNCH_OPTIONS)
+    if key == "busy_blocks":
+        if not isinstance(value, list) or len(value) > BUSY_BLOCKS_MAX:
+            raise ValueError(f"busy_blocks is a list of at most {BUSY_BLOCKS_MAX} busy times")
+        return [_busy_block(block) for block in value]
     if key in ("watch_previous_semester", "scan_previous_semester", "outfit",
-               "outfit_evening", "outfit_midday"):
+               "outfit_evening", "outfit_midday", "free_weekends"):
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a boolean")
         return value
@@ -296,6 +363,110 @@ def in_quiet_hours(user_id: Optional[int], now: datetime) -> bool:
         return False
     start, end, at = _t(quiet["start"]), _t(quiet["end"]), now.astimezone(TZ_BERLIN).time()
     return start <= at < end if start < end else (at >= start or at < end)
+
+
+def free_time_settings(user_id: Optional[int]) -> dict:
+    """The student's free time rules with times as datetime.time (the defaults
+    without a student, or when the preferences cannot be read)."""
+    try:
+        p = get_prefs(user_id) if user_id is not None else dict(DEFAULTS)
+    except Exception:
+        logging.warning("Preferences unavailable for a student; planning free time with the defaults")
+        p = dict(DEFAULTS)
+    start, end = _t(p["free_day_start"]), _t(p["free_day_end"])
+    if (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute) < FREE_MIN_DAY_MINUTES:
+        start, end = _t(DEFAULTS["free_day_start"]), _t(DEFAULTS["free_day_end"])
+    return {
+        "day_start": start,
+        "day_end": end,
+        "min_minutes": p["free_min_minutes"],
+        "reminder": p["free_reminder"],
+        "weekends": p["free_weekends"],
+        "lunch_minutes": p["lunch_minutes"],
+        "busy_blocks": [{**b, "start": _t(b["start"]), "end": _t(b["end"])} for b in p["busy_blocks"]],
+    }
+
+
+def format_days(days) -> str:
+    """'Mon-Fri', 'Mon, Wed', 'Every day' for a list of weekday numbers."""
+    days = sorted(set(days))
+    if days == list(range(7)):
+        return "Every day"
+    runs: list[list[int]] = []
+    for d in days:
+        if runs and d == runs[-1][-1] + 1:
+            runs[-1].append(d)
+        else:
+            runs.append([d])
+    return ", ".join(WEEKDAY_NAMES[r[0]] if len(r) == 1 else
+                     (f"{WEEKDAY_NAMES[r[0]]}, {WEEKDAY_NAMES[r[1]]}" if len(r) == 2 else
+                      f"{WEEKDAY_NAMES[r[0]]}-{WEEKDAY_NAMES[r[-1]]}") for r in runs)
+
+
+def format_busy_block(block: dict) -> str:
+    return f"{format_days(block['days'])} {block['start']}-{block['end']} {block['label']}"
+
+
+_DAY_WORDS = {
+    "mon": [0], "monday": [0], "mo": [0], "montag": [0],
+    "tue": [1], "tues": [1], "tuesday": [1], "di": [1], "dienstag": [1],
+    "wed": [2], "wednesday": [2], "mi": [2], "mittwoch": [2],
+    "thu": [3], "thur": [3], "thurs": [3], "thursday": [3], "do": [3], "donnerstag": [3],
+    "fri": [4], "friday": [4], "fr": [4], "freitag": [4],
+    "sat": [5], "saturday": [5], "sa": [5], "samstag": [5],
+    "sun": [6], "sunday": [6], "so": [6], "sonntag": [6],
+    "weekdays": [0, 1, 2, 3, 4], "weekday": [0, 1, 2, 3, 4], "workdays": [0, 1, 2, 3, 4],
+    "weekend": [5, 6], "weekends": [5, 6],
+    "daily": list(range(7)), "everyday": list(range(7)),
+}
+_TIME_RANGE = re.compile(
+    r"(?<![\d:])(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|\u2013|to|until|bis)\s*(\d{1,2})(?:[:.](\d{2}))?(?![\d:])",
+    re.IGNORECASE)
+
+
+def _hhmm(hour: str, minute: Optional[str]) -> str:
+    h, m = int(hour), int(minute or 0)
+    if h == 24 and m == 0:
+        h, m = 23, 59
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        raise ValueError("That time doesn't exist.")
+    return f"{h:02d}:{m:02d}"
+
+
+def parse_busy_block(text: str) -> dict:
+    """A busy time from a message like 'Tue 14:00-18:00 Work', 'Mon, Wed 8-10 Gym'
+    or 'Weekdays 17:30-19:00 Job'. ValueError with a message for the student."""
+    text = " ".join((text or "").split())
+    match = _TIME_RANGE.search(text)
+    if not match:
+        raise ValueError("I couldn't find a time like 14:00-18:00.")
+    start, end = _hhmm(match.group(1), match.group(2)), _hhmm(match.group(3), match.group(4))
+    if start >= end:
+        raise ValueError("The end has to be later than the start (on the same day).")
+    days: set[int] = set()
+    words = re.split(r"[\s,;&/+]+|\band\b", text[:match.start()].lower().replace("every day", "everyday"))
+    for word in filter(None, (w.strip(".") for w in words)):
+        span = word.split("-")
+        if len(span) == 2 and span[0] in _DAY_WORDS and span[1] in _DAY_WORDS:
+            a, b = _DAY_WORDS[span[0]][0], _DAY_WORDS[span[1]][0]
+            days.update(range(a, b + 1) if a <= b else [*range(a, 7), *range(0, b + 1)])
+        elif word in _DAY_WORDS:
+            days.update(_DAY_WORDS[word])
+        else:
+            raise ValueError(f"\"{word}\" isn't a day I know. Use Mon, Tue, ... Sun, Weekdays or Every day.")
+    if not days:
+        raise ValueError("Which day? Start with a day, like Tue or Weekdays.")
+    label = text[match.end():].strip(" -:,")
+    return _busy_block({"days": sorted(days), "start": start, "end": end, "label": label})
+
+
+def add_busy_block(user_id: int, block: dict) -> list:
+    blocks = list(get_pref(user_id, "busy_blocks"))
+    if len(blocks) >= BUSY_BLOCKS_MAX:
+        raise ValueError(f"You already have {BUSY_BLOCKS_MAX} busy times. Remove one first.")
+    if block in blocks:
+        return blocks
+    return set_pref(user_id, "busy_blocks", blocks + [block])
 
 
 def campus_anchor(user_id: Optional[int]) -> Optional[str]:

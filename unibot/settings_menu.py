@@ -3,7 +3,9 @@ buttons, one tap per change.
 
 Callbacks: settings, settings|<page>, settings|cycle|<key>, settings|flip|<key>,
 settings|sec|<section>, settings|mt|<earlier|later|off|on>, settings|qh|<preset>,
-settings|home (asks for a home address or stop), settings|homeoff.
+settings|home (asks for a home address or stop), settings|homeoff,
+settings|fs|<earlier|later> and settings|fe|<earlier|later> (the planned day),
+settings|busyadd (asks for a busy time), settings|busydel|<index>.
 """
 
 import html
@@ -26,6 +28,16 @@ HOME_PROMPT = (
     "gets that position rounded to about 100 m. /cancel to stop.</i>"
 )
 
+BUSY_PROMPT = (
+    "📌 <b>Add a busy time</b>\n\n"
+    "Send the day or days, the time and a name, for example:\n"
+    "• <code>Tue 14:00-18:00 Work</code>\n"
+    "• <code>Mon, Wed 8-10 Gym</code>\n"
+    "• <code>Weekdays 17:30-19:00 Job</code>\n"
+    "• <code>Every day 7:30-8:15 Breakfast</code>\n\n"
+    "<i>It repeats every week and is never offered as free time. /cancel to stop.</i>"
+)
+
 QUIET_PRESETS = {
     "off": None,
     "22-07": {"start": "22:00", "end": "07:00"},
@@ -39,8 +51,11 @@ CYCLE_KEYS = {
     "diet": prefs.DIETS,
     "delivery_mode": prefs.DELIVERY_MODES,
     "file_delivery": prefs.FILE_DELIVERY,
+    "free_min_minutes": prefs.FREE_MIN_OPTIONS,
+    "free_reminder": prefs.FREE_REMINDER_OPTIONS,
+    "lunch_minutes": prefs.LUNCH_OPTIONS,
 }
-FLIP_KEYS = ("watch_previous_semester", "outfit")
+FLIP_KEYS = ("watch_previous_semester", "outfit", "free_weekends")
 
 
 def _onoff(value) -> str:
@@ -70,6 +85,7 @@ def main_view(user_id: int) -> tuple:
          InlineKeyboardButton("🏫 Daily life", callback_data="settings|life")],
         [InlineKeyboardButton("🌅 Morning summary", callback_data="settings|morning"),
          InlineKeyboardButton("🔔 Notifications", callback_data="settings|notif")],
+        [InlineKeyboardButton("🕒 Free time", callback_data="settings|free")],
         [InlineKeyboardButton("📚 Per-course alerts", callback_data="calert"),
          InlineKeyboardButton("🔒 Privacy", callback_data="privacy")],
     ]
@@ -178,10 +194,77 @@ def notifications_view(user_id: int) -> tuple:
     return text, InlineKeyboardMarkup(rows)
 
 
-PAGES = {"": main_view, "acad": academic_view, "life": life_view, "morning": morning_view, "notif": notifications_view}
+def _reminder_label(minutes: int) -> str:
+    return f"{minutes} min before" if minutes else "off"
+
+
+def _lunch_label(minutes: int) -> str:
+    return f"{minutes} min" if minutes else "off"
+
+
+def free_time_view(user_id: int) -> tuple:
+    p = prefs.get_prefs(user_id)
+    blocks = p["busy_blocks"]
+    busy = "\n".join(f"• {html.escape(prefs.format_busy_block(b))}" for b in blocks) or "• none yet"
+    text = (
+        "🕒 <b>Free time</b>\n\n"
+        f"🗓️ Planned day: <b>{p['free_day_start']} to {p['free_day_end']}</b>\n"
+        f"⏱️ Shortest free window: <b>{p['free_min_minutes']} min</b>\n"
+        f"🔔 Reminder: <b>{_reminder_label(p['free_reminder'])}</b>\n"
+        f"📅 Weekends: <b>{'planned' if p['free_weekends'] else 'not planned'}</b>\n"
+        f"🍽️ Lunch break: <b>{_lunch_label(p['lunch_minutes'])}</b> (between 11:30 and 14:00)\n\n"
+        f"📌 <b>Busy times</b> (every week):\n{busy}\n\n"
+        "<i>Your classes, your Stud.IP calendar entries and these busy times are never offered as free time. "
+        "The plan shows when you are free, never what to do with it.</i>"
+    )
+    rows = [
+        [InlineKeyboardButton("🌅 Start ➖", callback_data="settings|fs|earlier"),
+         InlineKeyboardButton(p["free_day_start"], callback_data="settings|free"),
+         InlineKeyboardButton("Start ➕", callback_data="settings|fs|later")],
+        [InlineKeyboardButton("🌙 End ➖", callback_data="settings|fe|earlier"),
+         InlineKeyboardButton(p["free_day_end"], callback_data="settings|free"),
+         InlineKeyboardButton("End ➕", callback_data="settings|fe|later")],
+        [InlineKeyboardButton(f"⏱️ Shortest window: {p['free_min_minutes']} min",
+                              callback_data="settings|cycle|free_min_minutes")],
+        [InlineKeyboardButton(f"🔔 Reminder: {_reminder_label(p['free_reminder'])}",
+                              callback_data="settings|cycle|free_reminder")],
+        [InlineKeyboardButton(f"📅 Weekends: {_onoff(p['free_weekends'])}",
+                              callback_data="settings|flip|free_weekends")],
+        [InlineKeyboardButton(f"🍽️ Lunch break: {_lunch_label(p['lunch_minutes'])}",
+                              callback_data="settings|cycle|lunch_minutes")],
+    ]
+    if len(blocks) < prefs.BUSY_BLOCKS_MAX:
+        rows.append([InlineKeyboardButton("➕ Add a busy time", callback_data="settings|busyadd")])
+    for index, block in enumerate(blocks):
+        rows.append([InlineKeyboardButton(f"🗑️ {prefs.format_busy_block(block)}"[:60],
+                                          callback_data=f"settings|busydel|{index}")])
+    rows.append(_back())
+    return text, InlineKeyboardMarkup(rows)
+
+
+def _shift_free_day(user_id: int, key: str, direction: str) -> None:
+    """Move the start or end of the planned day by 30 minutes, keeping it at
+    least FREE_MIN_DAY_MINUTES long."""
+    bounds = prefs.FREE_START_RANGE if key == "free_day_start" else prefs.FREE_END_RANGE
+    options = prefs.free_time_options(bounds)
+    current = prefs.get_pref(user_id, key)
+    index = options.index(current) if current in options else 0
+    index = max(0, index - 1) if direction == "earlier" else min(len(options) - 1, index + 1)
+    value = options[index]
+    start = value if key == "free_day_start" else prefs.get_pref(user_id, "free_day_start")
+    end = value if key == "free_day_end" else prefs.get_pref(user_id, "free_day_end")
+    minutes = (int(end[:2]) * 60 + int(end[3:])) - (int(start[:2]) * 60 + int(start[3:]))
+    if minutes < prefs.FREE_MIN_DAY_MINUTES:
+        raise ValueError("the planned day must stay at least two hours long")
+    prefs.set_pref(user_id, key, value)
+
+
+PAGES = {"": main_view, "acad": academic_view, "life": life_view, "morning": morning_view, "notif": notifications_view,
+         "free": free_time_view}
 PAGE_OF = {"watch_previous_semester": "acad", "exam_thresholds": "acad", "tuition_reminders": "acad",
            "campus_anchor": "life", "diet": "life", "outfit": "life",
-           "delivery_mode": "notif", "file_delivery": "notif"}
+           "delivery_mode": "notif", "file_delivery": "notif",
+           "free_min_minutes": "free", "free_reminder": "free", "lunch_minutes": "free", "free_weekends": "free"}
 
 
 def _shift_morning(user_id: int, direction: str) -> None:
@@ -230,6 +313,15 @@ def apply_action(user_id: int, parts: list) -> str:
     if action == "qh" and arg in QUIET_PRESETS:
         prefs.set_pref(user_id, "quiet_hours", QUIET_PRESETS[arg])
         return "notif"
+    if action in ("fs", "fe") and arg in ("earlier", "later"):
+        _shift_free_day(user_id, "free_day_start" if action == "fs" else "free_day_end", arg)
+        return "free"
+    if action == "busydel" and arg.isdigit():
+        blocks = list(prefs.get_pref(user_id, "busy_blocks"))
+        if int(arg) < len(blocks):
+            del blocks[int(arg)]
+            prefs.set_pref(user_id, "busy_blocks", blocks)
+        return "free"
     return ""
 
 
@@ -249,6 +341,11 @@ async def handle_settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.answer("Not authorized.")
         return
     parts = (query.data or "").split("|")
+    if parts[1:2] == ["busyadd"]:
+        await query.answer()
+        user_data(context)["pending_step"] = "busy_block"
+        await query.message.reply_text(BUSY_PROMPT, parse_mode="HTML")
+        return
     if parts[1:2] == ["home"]:
         await query.answer()
         if not commute.available():
@@ -260,7 +357,8 @@ async def handle_settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
         page = apply_action(user_id, parts)
     except ValueError as e:
         logging.warning("Settings change rejected: %s", e)
-        await query.answer("That value isn't allowed.")
+        await query.answer("The planned day must stay at least two hours long." if parts[1:2] in (["fs"], ["fe"])
+                           else "That value isn't allowed.")
         return
     await query.answer()
     text, markup = PAGES[page](user_id)

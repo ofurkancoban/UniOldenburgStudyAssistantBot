@@ -97,10 +97,10 @@ class BotModuleTests(unittest.TestCase):
     def test_study_windows_free_weekday_and_weekend(self):
         wed = date(2026, 11, 4)
         free = self.schedule.find_study_windows_for_day([], wed)
-        self.assertEqual(len(free), 3)
+        # one window over the planned day, split by the lunch break
         spans = [(w["start_dt"].strftime("%H:%M"), w["end_dt"].strftime("%H:%M")) for w in free]
-        self.assertEqual(spans, [("09:30", "12:30"), ("13:30", "16:30"), ("17:00", "19:00")])
-        self.assertEqual([w["duration_minutes"] for w in free], [180, 180, 120])
+        self.assertEqual(spans, [("09:00", "12:00"), ("12:45", "19:00")])
+        self.assertEqual([w["duration_minutes"] for w in free], [180, 375])
         self.assertEqual(self.schedule.find_study_windows_for_day([], date(2026, 11, 7)), [])  # Saturday
 
     def test_study_windows_ignore_cancelled_and_incomplete(self):
@@ -110,7 +110,7 @@ class BotModuleTests(unittest.TestCase):
             {"date_key": day, "start_dt": None, "end_dt": None, "title": "broken"},
         ]
         windows = self.schedule.find_study_windows_for_day(events, day)
-        self.assertEqual(len(windows), 3)  # whole day free -> 3 sessions
+        self.assertEqual(len(windows), 2)  # whole day free -> one window around lunch
 
     def test_study_windows_remaining_today(self):
         day = date(2026, 11, 4)
@@ -123,7 +123,7 @@ class BotModuleTests(unittest.TestCase):
     def test_weekly_windows_use_given_week(self):
         monday = date(2026, 11, 2)
         windows = self.schedule.find_weekly_study_gaps([], monday)
-        self.assertEqual(len(windows), 15)  # 5 days * 3 sessions
+        self.assertEqual(len(windows), 10)  # 5 days * 2 pieces around lunch; no weekend by default
         self.assertEqual(sorted(set(w["date_key"] for w in windows)), [date(2026, 11, d) for d in range(2, 7)])
 
     def test_study_session_reminder_triggered(self):
@@ -133,8 +133,8 @@ class BotModuleTests(unittest.TestCase):
         mock_bot = mock.MagicMock()
         mock_bot.send_message = AsyncMock()
 
-        # Wednesday Nov 4, 2026 at 09:02 Berlin time (28 mins before 09:30 morning study session)
-        fixed_now = datetime(2026, 11, 4, 9, 2, tzinfo=TZ)
+        # Wednesday Nov 4, 2026 at 08:32 Berlin time (28 mins before the free day starts at 09:00)
+        fixed_now = datetime(2026, 11, 4, 8, 32, tzinfo=TZ)
         cached_reminders = {}
 
         class MockDateTime(datetime):
@@ -156,7 +156,7 @@ class BotModuleTests(unittest.TestCase):
             kwargs = mock_bot.send_message.call_args[1]
             self.assertEqual(kwargs["chat_id"], 999)
             self.assertIn("FREE TIME REMINDER", kwargs["text"])
-            self.assertIn("Free morning", kwargs["text"])
+            self.assertIn("Free day", kwargs["text"])
             # only when the student is free, never what or where to study
             for suggestion in ("Study", "📍", "🎯", "Focused", "library"):
                 self.assertNotIn(suggestion, kwargs["text"])
