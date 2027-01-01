@@ -40,7 +40,9 @@ jobs:
         if: matrix.python-version == '3.13'
         run: |
           pip install pip-audit
-          pip-audit --progress-spinner off
+          # CVE-2026-137940 (pillow): a crash in ImageMath, which the bot never
+          # calls; no fixed release exists yet. Remove once there is one.
+          pip-audit --progress-spinner off --ignore-vuln CVE-2026-137940
 
   whatsapp-service:
     runs-on: ubuntu-latest
