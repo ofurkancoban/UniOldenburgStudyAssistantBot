@@ -914,6 +914,64 @@ class CookieStorageTests(unittest.TestCase):
         finally:
             db.get_user_scope(4343).delete_credentials()
 
+    def test_keep_alive_throttles_stums_but_warms_the_idp_every_cycle(self):
+        """StuMS bans accounts that poll it too often, so keep_alive touches it
+        at most once per STUMS_KEEPALIVE_SECONDS while the NetIQ IDP is warmed
+        every cycle; a recent real scan (stums.verified_at) skips the touch."""
+        from unibot import db
+        db.get_user_scope(4344).delete_credentials()
+        db.get_user_scope(4344).save_credential("cookies", [{"key": "Studip_Session", "value": "abc",
+                                                   "domain": "elearning.uni-oldenburg.de", "path": "/",
+                                                   "host_only": True}])
+        stums_url = ("https://stums.uni-oldenburg.de/qisserver/pages/cs/sys/portal/"
+                     "hisinoneStartPage.faces")
+
+        async def run():
+            sess = studip_session.StudIPSession("", "", "", cookie_file=None, user_id=4344)
+            await sess.ensure_session()
+            # A StuMS cookie so keep_alive considers touching StuMS at all.
+            sess._client.cookie_jar.update_cookies(
+                {"JSESSIONID": "s"}, response_url=URL(stums_url))
+            sess.last_interactive_activity = 0.0  # not "just interacted"
+
+            hits = []
+
+            class _Ctx:
+                async def __aenter__(self_): return self_
+                async def __aexit__(self_, *a): return False
+
+            def fake_get(url, **kw):
+                hits.append(url)
+                return _Ctx()
+
+            with mock.patch.object(sess, "_s_get", side_effect=fake_get), \
+                    mock.patch.object(sess, "is_html_logged_in",
+                                      new=mock.AsyncMock(return_value=True)), \
+                    mock.patch.object(sess, "save_cookies", new=mock.AsyncMock()):
+                await sess.keep_alive()
+                first = list(hits)
+                hits.clear()
+                await sess.keep_alive()  # immediately again: StuMS must be skipped
+                second = list(hits)
+                hits.clear()
+                # A real scan long ago must re-open the touch window.
+                sess._last_stums_keepalive = 0.0
+                sess.stums.verified_at = 0.0
+                await sess.keep_alive()
+                third = list(hits)
+            await sess.close()
+            return first, second, third
+
+        try:
+            first, second, third = asyncio.run(run())
+            self.assertIn(stums_url, first)          # first cycle warms StuMS
+            self.assertTrue(any(LOGIN in u for u in first))   # and the IDP
+            self.assertNotIn(stums_url, second)      # throttled on the next cycle
+            self.assertTrue(any(LOGIN in u for u in second))  # IDP still warmed
+            self.assertIn(stums_url, third)          # window reopened
+        finally:
+            db.get_user_scope(4344).delete_credentials()
+
 
 class DatabaseBackupTests(unittest.TestCase):
     def test_backup_is_a_readable_copy_and_old_ones_are_pruned(self):

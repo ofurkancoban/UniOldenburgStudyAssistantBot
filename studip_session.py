@@ -251,6 +251,13 @@ LOGIN_BACKOFF_SECONDS = (60, 300, 900, 3600)
 # download a whole Stud.IP page before doing any actual work.
 LOGIN_CHECK_CACHE_SECONDS = 60
 
+# StuMS (HISinOne) flags accounts that poll it too often, so keep_alive touches
+# it far less aggressively than the NetIQ IDP: at most once per this interval,
+# and never when a real StuMS scan refreshed the session within the same window.
+# The IDP is kept warm every cycle regardless, which makes the on-demand SSO
+# handoff cheap, so letting the StuMS cookie lapse between touches costs little.
+STUMS_KEEPALIVE_SECONDS = 30 * 60
+
 
 @dataclass
 class StumsState:
@@ -1051,10 +1058,21 @@ class StudIPSession(SsoFlowMixin):
             "https://auth.uni-oldenburg.de/osp/a/TOP/auth/app/",
         ]
         stums_start = "https://stums.uni-oldenburg.de/qisserver/pages/cs/sys/portal/hisinoneStartPage.faces"
-        # Touch StuMS only when this user has a StuMS session to keep warm;
-        # without one the request would just open an anonymous session.
+        # Touch StuMS only when this user has a StuMS session to keep warm
+        # (without one the request would just open an anonymous session) and
+        # then only rarely: StuMS bans accounts that poll it too often, so it is
+        # kept warm at most once per STUMS_KEEPALIVE_SECONDS. A real StuMS scan
+        # already refreshes stums.verified_at, so a recent scan stands in for a
+        # keep-alive touch and no extra request is made. The NetIQ IDP above is
+        # still warmed every cycle, so a lapsed StuMS cookie is re-established by
+        # a cheap on-demand SSO handoff at the next scan, not by polling here.
+        now = time.time()
         if self._client.cookie_jar.filter_cookies(URL(stums_start)):
-            keepalive_urls.append(stums_start)
+            last_stums_touch = max(getattr(self, "_last_stums_keepalive", 0.0),
+                                   getattr(self.stums, "verified_at", 0.0) or 0.0)
+            if now - last_stums_touch >= STUMS_KEEPALIVE_SECONDS:
+                keepalive_urls.append(stums_start)
+                self._last_stums_keepalive = now
         for sso_url in keepalive_urls:
             try:
                 async with self._s_get(sso_url, allow_redirects=True, timeout=15) as _:
