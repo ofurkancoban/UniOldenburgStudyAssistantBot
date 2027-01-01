@@ -282,6 +282,8 @@ async def _delete_personal_data_body(user_id: int, whole_account: bool = False) 
     from unibot.menus import nav_stack
     from unibot.menus import user_courses
     from unibot.monitoring import forget_user_runtime_state as forget_monitoring_runtime_state
+    from unibot.study_week import forget_feed
+    forget_feed(user_id)
     from unibot.morning import forget_prepared_morning_user
     from unibot.onboarding import _setup_offered, _setup_semesters
     from unibot.telegram_ui import nav_names

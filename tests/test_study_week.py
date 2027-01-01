@@ -97,6 +97,37 @@ class CalendarFeedTests(unittest.TestCase):
         with mock.patch.object(study_week, "is_user_allowed", lambda uid: False):
             self.assertEqual(self._get(f"{token}.ics").status, 404)  # access revoked
 
+    def _feed(self, calendar, lifecycle="active"):
+        token = storage.calendar_token(self.UID)
+        with mock.patch.object(study_week, "is_user_allowed", lambda uid: True), \
+                mock.patch.object(study_week, "lifecycle_state", return_value=lifecycle), \
+                mock.patch.object(study_week, "calendar_for", calendar):
+            return self._get(f"{token}.ics")
+
+    def test_an_expired_sign_in_gets_the_last_feed_without_asking_the_university(self):
+        study_week.forget_feed(self.UID)
+        self.addCleanup(study_week.forget_feed, self.UID)
+        calendar = mock.AsyncMock(return_value="BEGIN:VCALENDAR\r\n")
+        expired = self._feed(calendar, study_week.NEEDS_REAUTH)
+        self.assertEqual(expired.status, 503)  # nothing to stand in yet
+        self.assertIn("Retry-After", expired.headers)
+        calendar.assert_not_awaited()
+        self.assertEqual(self._feed(calendar).status, 200)
+        again = self._feed(calendar, study_week.NEEDS_REAUTH)
+        self.assertEqual((again.status, again.text), (200, "BEGIN:VCALENDAR\r\n"))
+        self.assertEqual(calendar.await_count, 1)
+
+    def test_a_failed_feed_pauses_before_the_next_try(self):
+        study_week.forget_feed(self.UID)
+        self.addCleanup(study_week.forget_feed, self.UID)
+        broken = mock.AsyncMock(side_effect=RuntimeError("HTTP 401"))
+        self.assertEqual([self._feed(broken).status for _ in range(3)], [503, 503, 503])
+        self.assertEqual(broken.await_count, 1)
+        study_week._feed_retry_at[self.UID] = 0.0  # the pause is over
+        fixed = mock.AsyncMock(return_value="BEGIN:VCALENDAR\r\n")
+        self.assertEqual(self._feed(fixed).status, 200)
+        self.assertEqual(self._feed(broken).status, 200)  # the last good feed stands in
+
     def test_a_new_link_retires_the_old_one(self):
         old = storage.calendar_token(self.UID)
         new = storage.reset_calendar_token(self.UID)

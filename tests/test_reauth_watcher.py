@@ -74,6 +74,34 @@ class WatcherHandOverTests(unittest.TestCase):
         pick.assert_not_called()
         self.assertIs(state.global_session, self.other)
 
+    def _all_admins_expire(self):
+        """The only admin's session expires: the watcher falls back to an unbound one."""
+        allow = mock.patch.multiple(auth, _admin_candidates=lambda: [ADMIN], is_user_allowed=lambda uid: True)
+        allow.start()
+        self.addCleanup(allow.stop)
+        no_oauth = mock.patch.object(auth.studip_oauth, "oauth_enabled", return_value=False)
+        no_oauth.start()
+        self.addCleanup(no_oauth.stop)
+        self.mine.explicitly_logged_out = False
+        for _ in range(auth.REAUTH_AFTER_FAILURES):
+            auth._on_login_state(ADMIN, False)
+        self.assertIsNone(state.global_session.user_id)
+
+    def test_the_watcher_returns_to_an_admin_who_signs_in_again(self):
+        self._all_admins_expire()
+        with mock.patch.object(auth, "has_stored_login", return_value=True):
+            self.assertIsNot(auth.get_user_session(), self.mine)  # still signed out
+            auth._on_login_state(ADMIN, True)
+            self.assertIs(auth.get_user_session(), self.mine)
+        self.assertIs(state.global_session, self.mine)
+
+    def test_a_watcher_without_a_login_never_asks_the_university(self):
+        from unibot import watcher
+        self._all_admins_expire()
+        with mock.patch.object(watcher, "login_studip", mock.AsyncMock()) as login:
+            self.assertIsNone(asyncio.run(watcher._admin_watcher_session()))
+        login.assert_not_awaited()
+
 
 if __name__ == "__main__":
     unittest.main()

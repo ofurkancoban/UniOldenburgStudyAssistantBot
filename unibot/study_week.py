@@ -24,7 +24,7 @@ from telegram.ext import ContextTypes
 from exam_reminder import background_stums, get_registered_exam_schedule
 from studip_utils import TZ_BERLIN, format_hours
 from unibot import db, state
-from unibot.auth import ACTIVE, INACTIVE, acting_as, get_user_session, has_stored_login, is_user_allowed, lifecycle_state
+from unibot.auth import ACTIVE, INACTIVE, NEEDS_REAUTH, acting_as, get_user_session, has_stored_login, is_user_allowed, lifecycle_state
 from unibot.config import CLOUDFLARE_TUNNEL
 from unibot.schedule import get_calendar_events, plan_study_day
 from unibot.storage import (
@@ -38,6 +38,8 @@ from unibot.storage import (
 )
 
 CALENDAR_FEED_WEEKS = 2          # this week and the next
+FEED_RETRY_SECONDS = 15 * 60     # after a failed timetable read the feed leaves the university alone this long
+FEED_STALE_SECONDS = 7 * 86400   # the last good feed stands in for at most this long
 BUDDY_MIN_MINUTES = 60           # a common window shorter than this is not worth meeting for
 TASK_ON_TIME_GRACE_SECONDS = 3600  # "Done" on the deadline reminder still counts as on time
 WEEKLY_REPORT_WEEKDAY, WEEKLY_REPORT_HOUR = 6, 18  # Sunday evening
@@ -257,6 +259,36 @@ async def calendar_for(user_id: int, today: Optional[date] = None) -> str:
     return build_ics(sorted(keep, key=lambda e: e["day"] if e.get("all_day") else e["start_dt"].date()), user_id)
 
 
+_last_feeds: dict[int, tuple[float, str]] = {}  # user -> (built at, the last good feed)
+_feed_retry_at: dict[int, float] = {}            # user -> no timetable read for the feed before this
+
+
+def forget_feed(user_id: int) -> None:
+    """Drop what the feed keeps in memory about a student (deleted data)."""
+    for table in (_last_feeds, _feed_retry_at, _exam_cache):
+        table.pop(user_id, None)
+
+
+async def _feed_body(user_id: int) -> Optional[str]:
+    """A fresh feed, else the last good one, else None.
+
+    Calendar apps answer an error with a retry every minute or two, so a
+    student whose sign-in ran out (or an outage) must not turn each of those
+    into timetable requests to the university."""
+    now = time.monotonic()
+    if lifecycle_state(user_id) != NEEDS_REAUTH and now >= _feed_retry_at.get(user_id, 0.0):
+        try:
+            body = await calendar_for(user_id)
+        except Exception as e:
+            _feed_retry_at[user_id] = time.monotonic() + FEED_RETRY_SECONDS
+            logging.warning("Calendar feed failed for %s: %s", user_id, e)
+        else:
+            _feed_retry_at.pop(user_id, None)
+            return body
+    last = _last_feeds.get(user_id)
+    return last[1] if last and now - last[0] < FEED_STALE_SECONDS else None
+
+
 async def feed_handler(request: web.Request) -> web.Response:
     """GET /cal/<token>.ics: the student's live calendar feed."""
     token = request.match_info.get("token", "").removesuffix(".ics")
@@ -264,17 +296,18 @@ async def feed_handler(request: web.Request) -> web.Response:
     # a student who stopped the bot gets no background work, a feed included
     if user_id is None or not is_user_allowed(user_id) or lifecycle_state(user_id) == INACTIVE:
         return web.Response(status=404, text="Not found")
-    try:
-        body = await calendar_for(user_id)
-    except Exception as e:
-        logging.warning("Calendar feed failed for %s: %s", user_id, e)
-        return web.Response(status=503, text="Try again later")
+    body = await _feed_body(user_id)
     # Generating the feed awaits multiple timetable requests. The owner may
     # pause the bot, delete their data, or revoke this link while those
     # requests are in flight; do not return the already-built private feed.
     if (lifecycle_state(user_id) == INACTIVE or not is_user_allowed(user_id)
             or user_for_calendar_token(token) != user_id):
         return web.Response(status=404, text="Not found")
+    if body is None:
+        return web.Response(status=503, text="Try again later", headers={"Retry-After": str(FEED_RETRY_SECONDS)})
+    previous = _last_feeds.get(user_id)
+    if previous is None or previous[1] is not body:  # a stand-in keeps its age
+        _last_feeds[user_id] = (time.monotonic(), body)
     return web.Response(text=body, content_type="text/calendar", charset="utf-8",
                         headers={"Cache-Control": "private, no-store"})
 

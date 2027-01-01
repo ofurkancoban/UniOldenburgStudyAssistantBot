@@ -766,9 +766,13 @@ async def _admin_watcher_session():
     stop the cycle for everyone. Logged once per outage, not every cycle."""
     global _admin_session_missing
     session = None
-    current = state.global_session
-    if current is None or not current.explicitly_logged_out:
-        owner = getattr(current, "user_id", None) if current is not None else None
+    current = get_user_session()
+    if not has_stored_login(current):
+        # nothing to sign in with: asking Stud.IP anyway would only load its
+        # login page once per cycle
+        logging.debug("Skipping watcher login: no admin is signed in")
+    elif not current.explicitly_logged_out:
+        owner = getattr(current, "user_id", None)
         if owner is None or (is_user_allowed(owner) and lifecycle_state(owner) == ACTIVE):
             try:
                 session = await login_studip()

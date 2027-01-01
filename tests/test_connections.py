@@ -154,7 +154,9 @@ class WorkerRoutingTests(unittest.TestCase):
             async with await sess.get(f"https://{STUMS}/qisserver/form") as r:
                 return str(r.url)
 
-        page_url = _run_with_worker(worker, scenario)
+        with mock.patch.dict(os.environ, {"STUMS_VIA_WORKER": "1"}):
+            page_url = _run_with_worker(worker, scenario)
+        self.assertEqual([seen[:2] for seen in worker.seen], [(STUMS, "/qisserver/form")])
         from urllib.parse import urljoin
         self.assertEqual(urljoin(page_url, "/qisserver/submit"), f"https://{STUMS}/qisserver/submit")
 

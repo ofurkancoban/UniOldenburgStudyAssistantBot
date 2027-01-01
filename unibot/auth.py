@@ -912,6 +912,25 @@ def pick_watcher_session(exclude: Optional[int] = None) -> StudIPSession:
     return StudIPSession(USERNAME, PASSWORD, TOTP_SECRET, cookie_file=None)
 
 
+def _adopt_signed_in_admin() -> None:
+    """Point an unbound watcher at an admin who can be used again.
+
+    When every admin had to sign in again the watcher fell back to an unbound
+    session. An admin who then signs in does so in the session they already
+    have, so the unbound one would otherwise stay the watcher until a restart."""
+    current = state.global_session
+    if current is None or getattr(current, "user_id", None):
+        return
+    for uid in _admin_candidates():
+        sess = state.user_sessions.get(uid)
+        if (sess is not None and is_user_allowed(uid) and lifecycle_state(uid) == ACTIVE
+                and has_stored_login(sess)):
+            state.global_session = sess
+            _reset_watcher_state()
+            logging.info("🔐 The watcher uses the session of admin %s again", uid)
+            return
+
+
 def get_user_session(user_id: Optional[int] = None) -> StudIPSession:
     """Retrieve or initialize the StudIPSession for a specific Telegram user.
 
@@ -920,6 +939,7 @@ def get_user_session(user_id: Optional[int] = None) -> StudIPSession:
     if user_id is None:
         user_id = current_user_id()
     if user_id is None:
+        _adopt_signed_in_admin()
         watcher = state.global_session
         if watcher is None:
             watcher = state.global_session = pick_watcher_session()
